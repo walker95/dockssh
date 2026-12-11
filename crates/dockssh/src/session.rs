@@ -320,28 +320,6 @@ pub struct Probe {
     pub info: SwarmInfo,
 }
 
-/// Opens a session, reads `/info`, closes the session. The time to open is
-/// the RTT signal used for node selection. No session is left open.
-pub async fn probe(
-    target: &Target,
-    policy: HostKeyPolicy,
-    settings: &Settings,
-    remote_sock: &str,
-) -> Result<Probe, SessionError> {
-    let started = std::time::Instant::now();
-    let sess = connect(target, policy, settings).await?;
-    let rtt = started.elapsed();
-    let info = docker_info(&sess, remote_sock, settings.channel_timeout).await;
-    let _ = sess
-        .disconnect(
-            russh::Disconnect::ByApplication,
-            "dockssh: probe done",
-            "en",
-        )
-        .await;
-    Ok(Probe { rtt, info: info? })
-}
-
 /// Fetches `GET /info` through the session and parses the Swarm fields.
 pub async fn docker_info(
     session: &Session,

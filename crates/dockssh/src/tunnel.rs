@@ -3,11 +3,10 @@
 //! per client connection.
 
 use std::{
-    collections::HashMap,
     path::Path,
     sync::{
         atomic::{AtomicU32, Ordering},
-        Arc, Mutex as StdMutex, OnceLock,
+        Arc, Mutex as StdMutex,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -15,13 +14,13 @@ use std::{
 use dockssh_core::{
     protocol::{HostStatus, TunnelDetail},
     selection::{backoff_delay, hysteresis_step, may_start_stream, pick_candidate, Streak},
-    transition, Event, HostKeyPolicy, TunnelRecord, TunnelState,
+    transition, Event, TunnelRecord, TunnelState,
 };
 use russh::Disconnect;
 use tokio::{
     io::{copy_bidirectional, AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
-    sync::{Mutex, Semaphore},
+    sync::Mutex,
     task::JoinHandle,
     time::{sleep, timeout},
 };
@@ -314,6 +313,7 @@ impl Shared {
                     let inner = self.inner.lock().unwrap();
                     (inner.hosts[idx].target.clone(), self.record.host_key_policy)
                 };
+                let started = Instant::now();
                 match session::connect(&target, policy, &self.settings).await {
                     Ok(s) => {
                         let s = Arc::new(s);
@@ -324,6 +324,8 @@ impl Shared {
                             inner.failovers += 1;
                         }
                         inner.active = Some(idx);
+                        // The connect time is the only RTT a standby host gets: no probes.
+                        inner.hosts[idx].rtt = Some(started.elapsed());
                         inner.hosts[idx].unhealthy_until = None;
                         inner.hosts[idx].last_error = None;
                         inner.last_error = None;
@@ -405,34 +407,21 @@ impl Shared {
 
     /// Runs one probe cycle: measure every host, update warnings, then apply
     /// the hysteresis rule to the active host.
+    /// Probes the active host over its open session. Nothing else is probed: a probe
+    /// on any other host would need a new SSH login. Idle and failed tunnels have no
+    /// session, so they make no connections at all.
     pub async fn probe_cycle(self: &Arc<Self>) {
-        let count = self.record.target_hosts.len();
-        for idx in 0..count {
-            let (target, policy, remote, is_active) = {
-                let inner = self.inner.lock().unwrap();
-                (
-                    inner.hosts[idx].target.clone(),
-                    self.record.host_key_policy,
-                    self.record.remote_sock.clone(),
-                    inner.active == Some(idx),
-                )
-            };
-            // The active host is probed over its live session: no new SSH login.
-            // Standby hosts have no session, so they are probed with a short connection.
-            let live = if is_active { self.live_session() } else { None };
-            let result = match live {
-                Some(sess) => live_probe(&sess, &remote, self.settings.channel_timeout).await,
-                None => {
-                    probe_cached(
-                        &target,
-                        policy,
-                        &self.settings,
-                        &remote,
-                        self.knobs.probe_interval,
-                    )
-                    .await
-                }
-            };
+        let Some((idx, remote)) = ({
+            let inner = self.inner.lock().unwrap();
+            inner.active.map(|i| (i, self.record.remote_sock.clone()))
+        }) else {
+            return;
+        };
+        let Some(sess) = self.live_session() else {
+            return;
+        };
+        let result = live_probe(&sess, &remote, self.settings.channel_timeout).await;
+        {
             let mut inner = self.inner.lock().unwrap();
             let host = &mut inner.hosts[idx];
             match result {
@@ -990,19 +979,6 @@ mod retry_tests {
     }
 }
 
-/// Latest successful probe per (target, key, owner, remote socket), shared by all tunnels.
-/// Tunnels that use the same hosts probe each host once per interval, not once per tunnel.
-struct CachedProbe {
-    at: Instant,
-    probe: session::Probe,
-}
-
-static PROBE_CACHE: OnceLock<StdMutex<HashMap<String, CachedProbe>>> = OnceLock::new();
-
-/// At most this many probe handshakes run at once across all tunnels.
-static PROBE_PERMITS: OnceLock<Semaphore> = OnceLock::new();
-const MAX_CONCURRENT_PROBES: usize = 4;
-
 /// Reads `/info` through an open session. The RTT is the time for one stream
 /// open and reply, with no new SSH handshake.
 async fn live_probe(
@@ -1016,39 +992,4 @@ async fn live_probe(
         rtt: started.elapsed(),
         info,
     })
-}
-
-async fn probe_cached(
-    target: &Target,
-    policy: HostKeyPolicy,
-    settings: &Settings,
-    remote: &str,
-    ttl: Duration,
-) -> Result<session::Probe, session::SessionError> {
-    let key = format!(
-        "{target}|{}|{}|{remote}",
-        target.key_path.display(),
-        target.owner_uid
-    );
-    let cache = PROBE_CACHE.get_or_init(|| StdMutex::new(HashMap::new()));
-    if let Some(hit) = cache.lock().unwrap().get(&key) {
-        if hit.at.elapsed() < ttl {
-            trace!(target = %target, "probe served from cache");
-            return Ok(hit.probe.clone());
-        }
-    }
-    let permits = PROBE_PERMITS.get_or_init(|| Semaphore::new(MAX_CONCURRENT_PROBES));
-    let _permit = permits
-        .acquire()
-        .await
-        .expect("probe semaphore is never closed");
-    let probe = session::probe(target, policy, settings, remote).await?;
-    cache.lock().unwrap().insert(
-        key,
-        CachedProbe {
-            at: Instant::now(),
-            probe: probe.clone(),
-        },
-    );
-    Ok(probe)
 }

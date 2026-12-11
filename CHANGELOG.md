@@ -3,6 +3,20 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.4] - 2026-12-11
+
+Changes since 0.1.3.
+
+### Changed
+
+- A tunnel keeps one SSH connection. A new connection is made only after the current one fails or disconnects.
+- The active host is probed over its live session. Standby hosts are never probed, so no extra logins are made. Their RTT comes from connect attempts.
+- Idle tunnels make no SSH connections.
+
+### Removed
+
+- The standby probe cache and its separate probe connections.
+
 ## [0.1.3] - 2026-12-11
 
 Changes since 0.1.2.
