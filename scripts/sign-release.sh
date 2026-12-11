@@ -8,6 +8,6 @@ set -eu
 KEY=${1:?usage: sign-release.sh <private-key>}
 cd "$(dirname "$0")/../dist"
 
-sha256sum dockssh-*.tar.gz > SHA256SUMS
+if command -v sha256sum >/dev/null 2>&1; then sha256sum dockssh-*.tar.gz > SHA256SUMS; else shasum -a 256 dockssh-*.tar.gz > SHA256SUMS; fi
 ssh-keygen -Y sign -f "$KEY" -n dockssh-release SHA256SUMS
 echo "signed dist/SHA256SUMS -> dist/SHA256SUMS.sig"

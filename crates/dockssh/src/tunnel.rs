@@ -267,6 +267,15 @@ impl Shared {
     /// Returns a live session, opening one if needed. Walks the hosts fastest
     /// first. A failed round sleeps with backoff and tries again. After
     /// `max_rounds` failed rounds the tunnel is `Failed`.
+    /// The active session, if one is open and not closed. Returns `None` without
+    /// waiting when a connect is in progress.
+    fn live_session(&self) -> Option<Arc<Session>> {
+        match self.session.try_lock() {
+            Ok(guard) => guard.as_ref().filter(|s| !s.is_closed()).cloned(),
+            Err(_) => None,
+        }
+    }
+
     pub async fn ensure_session(self: &Arc<Self>) -> Result<Arc<Session>, String> {
         let mut guard = self.session.lock().await;
         if let Some(s) = guard.as_ref() {
@@ -399,22 +408,31 @@ impl Shared {
     pub async fn probe_cycle(self: &Arc<Self>) {
         let count = self.record.target_hosts.len();
         for idx in 0..count {
-            let (target, policy, remote) = {
+            let (target, policy, remote, is_active) = {
                 let inner = self.inner.lock().unwrap();
                 (
                     inner.hosts[idx].target.clone(),
                     self.record.host_key_policy,
                     self.record.remote_sock.clone(),
+                    inner.active == Some(idx),
                 )
             };
-            let result = probe_cached(
-                &target,
-                policy,
-                &self.settings,
-                &remote,
-                self.knobs.probe_interval,
-            )
-            .await;
+            // The active host is probed over its live session: no new SSH login.
+            // Standby hosts have no session, so they are probed with a short connection.
+            let live = if is_active { self.live_session() } else { None };
+            let result = match live {
+                Some(sess) => live_probe(&sess, &remote, self.settings.channel_timeout).await,
+                None => {
+                    probe_cached(
+                        &target,
+                        policy,
+                        &self.settings,
+                        &remote,
+                        self.knobs.probe_interval,
+                    )
+                    .await
+                }
+            };
             let mut inner = self.inner.lock().unwrap();
             let host = &mut inner.hosts[idx];
             match result {
@@ -984,6 +1002,21 @@ static PROBE_CACHE: OnceLock<StdMutex<HashMap<String, CachedProbe>>> = OnceLock:
 /// At most this many probe handshakes run at once across all tunnels.
 static PROBE_PERMITS: OnceLock<Semaphore> = OnceLock::new();
 const MAX_CONCURRENT_PROBES: usize = 4;
+
+/// Reads `/info` through an open session. The RTT is the time for one stream
+/// open and reply, with no new SSH handshake.
+async fn live_probe(
+    sess: &Session,
+    remote: &str,
+    limit: Duration,
+) -> Result<session::Probe, session::SessionError> {
+    let started = Instant::now();
+    let info = session::docker_info(sess, remote, limit).await?;
+    Ok(session::Probe {
+        rtt: started.elapsed(),
+        info,
+    })
+}
 
 async fn probe_cached(
     target: &Target,

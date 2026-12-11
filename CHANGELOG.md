@@ -3,6 +3,14 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.3] - 2026-12-11
+
+Changes since 0.1.2.
+
+### Changed
+
+- The active host is probed over its live session, so probes no longer open a new SSH login every interval. Standby hosts are still probed with a short connection.
+
 ## [0.1.2] - 2026-12-11
 
 Changes since 0.1.1.
