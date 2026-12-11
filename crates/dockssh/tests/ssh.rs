@@ -123,6 +123,7 @@ fn spawn_server(run: &Path, state: &Path, log: &Path) -> Child {
         .arg(state)
         .env("DOCKSSH_LOG", "info")
         .env("DOCKSSH_CONNECT_TIMEOUT", "5")
+        .env("DOCKSSH_OWNER_KNOWN_HOSTS", "off")
         .env("DOCKSSH_CHANNEL_TIMEOUT", "5")
         .env("DOCKSSH_MAX_ROUNDS", "1")
         .stdin(Stdio::null())

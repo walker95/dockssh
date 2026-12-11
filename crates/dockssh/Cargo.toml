@@ -4,6 +4,11 @@ description = "Multiplex Docker API access to remote hosts over one SSH session"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["docker", "ssh", "tunnel", "docker-context", "unix-socket"]
+categories = ["command-line-utilities", "network-programming"]
+readme = "../../README.md"
 
 [dependencies]
 dockssh-core.workspace = true

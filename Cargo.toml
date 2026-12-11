@@ -1,13 +1,14 @@
 [workspace]
 resolver = "2"
 members = ["crates/core", "crates/dockssh"]
-# The Phase 0 spike is throwaway and stays out of the workspace.
-exclude = ["spike"]
+exclude = []
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "MIT"
+repository = "https://github.com/walker95/dockssh"
+homepage = "https://github.com/walker95/dockssh/wiki"
 
 [workspace.dependencies]
 dockssh-core = { path = "crates/core" }

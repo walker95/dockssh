@@ -3,6 +3,29 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.1] - 2026-12-11
+
+Fixes and changes since 0.1.0.
+
+### Fixed
+
+- Host keys already trusted by the tunnel owner's `~/.ssh/known_hosts` are accepted, so a host
+  reachable with `ssh` needs no second pinning. Changed keys are still refused in every store.
+- SSH maximum packet size is 32 KiB. The earlier 64 KiB made russh log an error on each connect.
+- The key is read through an `O_NOFOLLOW` file descriptor, closing a race in which the path
+  could be swapped for a symlink after the owner check.
+- A failed tunnel retries on its own after the cooldown.
+- The daemon sets the run directory group itself, for systemd versions that do not support
+  `RuntimeDirectoryGroup`.
+
+### Changed
+
+- The daemon runs as root. Keys are read where they are, with an owner check, so no copies or ACLs are needed.
+- Destroy refuses only while streams are in flight. Wake, sleep, destroy, and prune are limited to the owner or root.
+- Logging levels: `error`, `warn`, `notice`, `info` (default), `debug`, `trace`, set with `--log-level` or `DOCKSSH_LOG`.
+- `dockssh metrics` prints Prometheus text over the control socket. No HTTP port is opened.
+- `inspect` shows each host's Swarm role. Any Docker host is accepted, and Docker refuses swarm commands on workers.
+
 ## [0.1.0] - unreleased
 
 First release candidate.

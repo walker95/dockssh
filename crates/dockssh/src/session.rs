@@ -158,6 +158,8 @@ pub struct ClientHandler {
     target: Target,
     policy: HostKeyPolicy,
     known_hosts: PathBuf,
+    /// Other trust stores that count as known, such as the tunnel owner's ~/.ssh/known_hosts.
+    extra_known_hosts: Vec<PathBuf>,
     reject: RejectSlot,
 }
 
@@ -182,25 +184,42 @@ impl client::Handler for ClientHandler {
         let host = self.target.host.as_str();
         let port = self.target.port;
 
-        match check_known_hosts_path(host, port, key, &self.known_hosts) {
-            Ok(true) => Ok(true),
-            Ok(false) => match self.policy {
-                HostKeyPolicy::AcceptNew => {
-                    if let Err(e) = learn_known_hosts_path(host, port, key, &self.known_hosts) {
-                        return self.refuse(format!("cannot record new host key: {e}"));
-                    }
-                    tracing::warn!(host, port, fingerprint = %fp, "recorded new host key (accept-new)");
-                    Ok(true)
+        // Every trust store is checked. A key that changed in any of them is refused.
+        // A key found in any of them is trusted. That is the same trust `ssh` uses
+        // for the owner, so the owner does not have to pin the host twice.
+        let mut trusted = false;
+        let stores: Vec<&PathBuf> = std::iter::once(&self.known_hosts)
+            .chain(self.extra_known_hosts.iter())
+            .collect();
+        for store in stores {
+            match check_known_hosts_path(host, port, key, store) {
+                Ok(true) => trusted = true,
+                Ok(false) => {}
+                Err(russh::keys::Error::KeyChanged { line }) => {
+                    return self.refuse(format!(
+                        "host key for {host}:{port} changed (line {line} of {}); refusing to connect. Presented {fp}",
+                        store.display()
+                    ));
                 }
-                HostKeyPolicy::Strict => self.refuse(format!(
-                    "unknown host key {fp} for {host}:{port}; add it to {} or use accept-new",
-                    self.known_hosts.display()
-                )),
-            },
-            Err(russh::keys::Error::KeyChanged { line }) => self.refuse(format!(
-                "host key for {host}:{port} changed (known_hosts line {line}); refusing to connect. Presented {fp}"
+                // A store that does not exist or cannot be read simply does not vouch for the key.
+                Err(_) => {}
+            }
+        }
+        if trusted {
+            return Ok(true);
+        }
+        match self.policy {
+            HostKeyPolicy::AcceptNew => {
+                if let Err(e) = learn_known_hosts_path(host, port, key, &self.known_hosts) {
+                    return self.refuse(format!("cannot record new host key: {e}"));
+                }
+                tracing::warn!(host, port, fingerprint = %fp, "recorded new host key (accept-new)");
+                Ok(true)
+            }
+            HostKeyPolicy::Strict => self.refuse(format!(
+                "unknown host key {fp} for {host}:{port}; add it to {} or to the owner's ~/.ssh/known_hosts, or use accept-new",
+                self.known_hosts.display()
             )),
-            Err(e) => self.refuse(format!("known_hosts check failed: {e}")),
         }
     }
 }
@@ -223,6 +242,7 @@ pub async fn connect(
         target: target.clone(),
         policy,
         known_hosts: settings.known_hosts.clone(),
+        extra_known_hosts: owner_known_hosts(target.owner_uid).into_iter().collect(),
         reject: Arc::clone(&reject),
     };
     // A larger window keeps a high-latency link full: throughput is bounded by
@@ -535,5 +555,36 @@ mod read_key_tests {
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
         let err = read_key(&key, 4242).unwrap_err();
         assert!(matches!(err, SessionError::KeyFile(m) if m.contains("only the owner or root")));
+    }
+}
+
+/// The tunnel owner's `~/.ssh/known_hosts`, found from /etc/passwd. Root maps to /root.
+/// Set `DOCKSSH_OWNER_KNOWN_HOSTS=off` to ignore owner trust stores.
+pub fn owner_known_hosts(owner_uid: u32) -> Option<PathBuf> {
+    if std::env::var("DOCKSSH_OWNER_KNOWN_HOSTS").map(|v| v == "off").unwrap_or(false) {
+        return None;
+    }
+    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+    let home = home_for_uid(&passwd, owner_uid)?;
+    Some(PathBuf::from(home).join(".ssh").join("known_hosts"))
+}
+
+fn home_for_uid(passwd: &str, uid: u32) -> Option<String> {
+    passwd.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split(':').collect();
+        (fields.len() >= 6 && fields[2].parse::<u32>().ok() == Some(uid)).then(|| fields[5].to_string())
+    })
+}
+
+#[cfg(test)]
+mod owner_store_tests {
+    use super::*;
+
+    #[test]
+    fn home_is_found_by_uid() {
+        let passwd = "root:x:0:0:root:/root:/bin/bash\nalice:x:1000:1000::/home/alice:/bin/sh\n";
+        assert_eq!(home_for_uid(passwd, 0).as_deref(), Some("/root"));
+        assert_eq!(home_for_uid(passwd, 1000).as_deref(), Some("/home/alice"));
+        assert_eq!(home_for_uid(passwd, 4242), None);
     }
 }
