@@ -24,7 +24,7 @@ each attack. Findings are listed as closed, or accepted with a reason.
 
 | Area | Check | Result |
 | --- | --- | --- |
-| Control socket | Only root and the `dockssh` group may connect (`SO_PEERCRED`, not just file mode) | Closed in 0.1.0. Tested as a non-member user (exit 4 and 3). Superseded in 0.1.1: the group is removed, owner checks apply |
+| Control socket | Only root and the `dockssh` group may connect (`SO_PEERCRED`, not just file mode) | Closed in 0.1.0. Tested as a non-member user (exit 4 and 3). Superseded in 0.1.2: the group is removed, owner checks apply |
 | Control socket | Malformed, random and oversized input | Closed. 300 random payloads and a 256 KiB request; daemon still serves |
 | Control socket | Protocol version mismatch | Closed. Returns `unsupported_version` |
 | Tunnel sockets | Symlink, foreign file, or live socket at the path | Closed. Refused, never removed or followed |

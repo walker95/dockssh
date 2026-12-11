@@ -3,27 +3,40 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.2] - 2026-12-11
+
+Changes since 0.1.1.
+
+### Changed
+
+- `create` defaults to `--host-key-policy accept-new`: a new host's key is trusted on first use, so no prompt is needed. `strict` is still available. A changed key is refused either way.
+- `ctl.sock` is open to every local user (mode `0666`). Owner checks decide who may change a tunnel.
+- Tunnel sockets are owned by the tunnel's owner, mode `0600`. Only the owner can use the tunnel.
+- `--key` is optional. It defaults to `~/.ssh/id_ed25519` of the user running dockssh.
+- `scripts/build-release.sh` also runs on macOS, using `cargo zigbuild`.
+
+### Removed
+
+- The `dockssh` group, the `--group` flag, and `DOCKSSH_GROUP`. The `dockssh` group is no longer created or used, and the run directory no longer needs a group.
+
 ## [0.1.1] - 2026-12-11
 
 Fixes and changes since 0.1.0.
 
 ### Fixed
 
-- `create` defaults to `--host-key-policy accept-new`: a new host's key is trusted on first use, so no prompt is needed. `strict` is still available. A changed key is refused either way.
 - Host keys already trusted by the tunnel owner's `~/.ssh/known_hosts` are accepted, so a host
   reachable with `ssh` needs no second pinning. Changed keys are still refused in every store.
 - SSH maximum packet size is 32 KiB. The earlier 64 KiB made russh log an error on each connect.
 - The key is read through an `O_NOFOLLOW` file descriptor, closing a race in which the path
   could be swapped for a symlink after the owner check.
 - A failed tunnel retries on its own after the cooldown.
+- The daemon sets the run directory group itself, for systemd versions that do not support
+  `RuntimeDirectoryGroup`.
 
 ### Changed
 
 - The daemon runs as root. Keys are read where they are, with an owner check, so no copies or ACLs are needed.
-- `ctl.sock` is open to every local user (mode `0666`). The `dockssh` group and `--group` are removed. Owner checks decide who may change a tunnel.
-- Tunnel sockets are owned by the tunnel's owner, mode `0600`. Only the owner can use the tunnel.
-- `--key` is optional. It defaults to `~/.ssh/id_ed25519` of the user running dockssh.
-- `scripts/build-release.sh` also runs on macOS, using `cargo zigbuild`.
 - Destroy refuses only while streams are in flight. Wake, sleep, destroy, and prune are limited to the owner or root.
 - Logging levels: `error`, `warn`, `notice`, `info` (default), `debug`, `trace`, set with `--log-level` or `DOCKSSH_LOG`.
 - `dockssh metrics` prints Prometheus text over the control socket. No HTTP port is opened.

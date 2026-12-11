@@ -81,7 +81,7 @@ Both modes come from one `clap` definition. `--server` must be the only mode fla
 **Control plane (`ctl.sock`)**
 - Line-delimited JSON request/response protocol with a `version` field.
 - Operations: `create`, `destroy`, `list`, `inspect`, `wake`, `sleep`, `prune`.
-- Authorization: the daemon reads peer credentials (`SO_PEERCRED`) for owner checks. `ctl.sock` is open to every local user (mode `0666`). Tunnel sockets are owned by the tunnel owner, mode `0600`. The `dockssh` group was removed in 0.1.1.
+- Authorization: the daemon reads peer credentials (`SO_PEERCRED`) for owner checks. `ctl.sock` is open to every local user (mode `0666`). Tunnel sockets are owned by the tunnel owner, mode `0600`. The `dockssh` group was removed in 0.1.2.
 
 **Metadata store (`redb`, `/var/lib/dockssh/tunnels.redb`)**
 - Record fields: `name`, `socket_path`, `target_hosts[]` (each with `host`, `ssh_port`, `ssh_user`, `key_path`), `remote_sock`, `idle_ttl_secs`, `max_streams`, `host_key_policy`, `created_at`, `updated_at`.
@@ -455,7 +455,7 @@ Not done, and why:
 | --- | --- | --- | --- |
 | R1 | `russh` lacks or mishandles stream-local forwarding | Phase 0 spike before committing. Pin version. Fallback: spawn the system `ssh` binary with a Unix-socket forward (`-L <local.sock>:<remote.sock>`). Slower and less controllable, but works | 0 |
 | R2 | `russh` API churn breaks builds | Pin exact versions. Update deliberately with tests | All |
-| R3 | Control socket abused by local users | `SO_PEERCRED` owner checks. Socket open to all local users by design (0.1.1). Security tests | 2 |
+| R3 | Control socket abused by local users | `SO_PEERCRED` owner checks. Socket open to all local users by design (0.1.2). Security tests | 2 |
 | R4 | Silent SSH trust on first use | Explicit host key policy. No default TOFU | 3 |
 | R5 | Leaked streams or SSH sessions under load | Stream counter invariant. Task-leak tests. Fault injection | 4 |
 | R6 | `redb` corruption after crash | Crash test. Schema version check. `db repair` with backup | 1, 5 |
