@@ -19,7 +19,7 @@ KillMode=mixed
 KillSignal=SIGTERM
 
 RuntimeDirectory=dockssh
-RuntimeDirectoryMode=0750
+RuntimeDirectoryMode=0755
 StateDirectory=dockssh
 StateDirectoryMode=0700
 UMask=0077
@@ -52,7 +52,7 @@ SystemCallFilter=@system-service @chown
 ProcSubset=pid
 ProtectProc=invisible
 RemoveIPC=yes
-# Only the capabilities used: read files regardless of owner, and change the socket group.
+# Only the capabilities used: read files regardless of owner, and change the socket owner.
 CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_CHOWN
 AmbientCapabilities=
 

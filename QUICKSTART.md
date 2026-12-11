@@ -36,18 +36,21 @@ cd dockssh-<version>-linux-x86_64
 sudo ./install.sh
 ```
 
-This installs the binary, the systemd unit, shell completions, and the `dockssh` group.
+This installs the binary, the systemd unit, and shell completions.
 It does not start the service. Uninstall with `sudo ./install.sh --uninstall`, and add
 `--purge` to remove state and configuration too.
 
 ## 3. Pin the remote host key
 
-dockssh refuses unknown host keys by default. Check the fingerprint before you trust it:
+By default, dockssh (`accept-new`) trusts a new host's key on first use and records it. A key that
+later changes is refused. To check the fingerprint before the first connection, pin it yourself:
 
 ```sh
 ssh-keyscan HOST > /tmp/host.key && ssh-keygen -lf /tmp/host.key
 sudo sh -c 'cat /tmp/host.key >> /var/lib/dockssh/known_hosts'
 ```
+
+To refuse unknown keys instead, pass `--host-key-policy strict` to `create`.
 
 ## 4. Start the service
 
@@ -86,6 +89,6 @@ see files there.
 
 ## Troubleshooting
 
-- `cannot reach dockssh daemon`: the service is not running, or your user is not in the `dockssh` group.
+- `cannot reach dockssh daemon`: the service is not running. Check `systemctl status dockssh`.
 - `host key ... unknown`: repeat step 3 for that host.
 - More detail: `sudo systemctl edit dockssh` and set `DOCKSSH_LOG=debug` in the environment file `/etc/dockssh/dockssh.env`, then restart.

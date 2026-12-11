@@ -11,7 +11,6 @@ its environment variable, and a flag given on the command line wins.
 | `--log-level LEVEL` | `DOCKSSH_LOG` | `info` | `error`, `warn`, `notice`, `info`, `debug`, `trace`. See below. |
 | `--run-dir DIR` | `DOCKSSH_RUN_DIR` | `/run/dockssh` | Sockets directory. Also used by the CLI to find the daemon. |
 | `--state-dir DIR` | `DOCKSSH_STATE_DIR` | `/var/lib/dockssh` | Database and known hosts. |
-| `--group NAME` | `DOCKSSH_GROUP` | `dockssh` | Group allowed to use the control socket. Root is always allowed. |
 | `--known-hosts PATH` | `DOCKSSH_KNOWN_HOSTS` | `<state-dir>/known_hosts` | Host key file. |
 | (none) | `DOCKSSH_OWNER_KNOWN_HOSTS` | on | Set to `off` to ignore the tunnel owner's `~/.ssh/known_hosts`. |
 | `--connect-timeout SECS` | `DOCKSSH_CONNECT_TIMEOUT` | `10` | TCP connect plus SSH handshake. |

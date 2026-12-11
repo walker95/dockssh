@@ -28,7 +28,6 @@ use tracing::{debug, info, warn};
 
 use crate::log::notice;
 use crate::{
-    authz,
     session::{self, Settings, Target},
     store::Store,
     tunnel::{self, Knobs, Shared},
@@ -41,8 +40,6 @@ const MAX_REQUEST_BYTES: u64 = 64 * 1024;
 pub struct Config {
     pub run_dir: PathBuf,
     pub state_dir: PathBuf,
-    /// Group whose members may use `ctl.sock` (root always may).
-    pub group: String,
     pub known_hosts: PathBuf,
     pub connect_timeout: Duration,
     pub channel_timeout: Duration,
@@ -77,7 +74,6 @@ struct Inner {
 
 pub struct Daemon {
     cfg: Config,
-    group_gid: Option<u32>,
     inner: Mutex<Inner>,
 }
 
@@ -163,33 +159,20 @@ fn remove_own_socket(path: &Path) {
     }
 }
 
-fn read_or_empty(path: &str) -> String {
-    std::fs::read_to_string(path).unwrap_or_default()
-}
-
 impl Daemon {
     pub async fn start(cfg: Config) -> Result<Arc<Daemon>> {
         std::fs::create_dir_all(cfg.run_dir.join("tunnels"))
             .with_context(|| format!("creating {}", cfg.run_dir.display()))?;
-        let store = Store::open(&cfg.state_dir.join("tunnels.redb"))?;
-        let group_gid = authz::group_gid(&read_or_empty("/etc/group"), &cfg.group);
-        // The run directory is owned by root. Group members must be able to enter the
-        // tunnels directory to reach the sockets, so give it group read and traverse.
-        // systemd creates the run directory as root. Group members must be able to enter
-        // it to reach the sockets, so the daemon sets the group itself.
-        std::fs::set_permissions(&cfg.run_dir, std::fs::Permissions::from_mode(0o750))
+        // Every local user must reach ctl.sock, so the run directory is traversable by all.
+        std::fs::set_permissions(&cfg.run_dir, std::fs::Permissions::from_mode(0o755))
             .with_context(|| format!("setting mode on {}", cfg.run_dir.display()))?;
-        std::os::unix::fs::chown(&cfg.run_dir, None, group_gid)
-            .with_context(|| format!("setting group on {}", cfg.run_dir.display()))?;
+        let store = Store::open(&cfg.state_dir.join("tunnels.redb"))?;
         let tunnels_dir = cfg.run_dir.join("tunnels");
-        std::fs::set_permissions(&tunnels_dir, std::fs::Permissions::from_mode(0o750))
+        std::fs::set_permissions(&tunnels_dir, std::fs::Permissions::from_mode(0o755))
             .with_context(|| format!("setting mode on {}", tunnels_dir.display()))?;
-        std::os::unix::fs::chown(&tunnels_dir, None, group_gid)
-            .with_context(|| format!("setting group on {}", tunnels_dir.display()))?;
 
         let daemon = Arc::new(Daemon {
             cfg,
-            group_gid,
             inner: Mutex::new(Inner {
                 store,
                 tunnels: HashMap::new(),
@@ -206,7 +189,7 @@ impl Daemon {
         for rec in records {
             let name = rec.name.clone();
             let socket_path = daemon.socket_path(&name);
-            let tunnel = match daemon.bind_tunnel_socket(&socket_path) {
+            let tunnel = match daemon.bind_tunnel_socket(&socket_path, rec.owner_uid) {
                 Ok(listener) => {
                     info!(tunnel = %name, "restored");
                     let shared = daemon.new_shared(rec, TunnelState::Idle);
@@ -256,19 +239,16 @@ impl Daemon {
             .join(format!("{name}.sock"))
     }
 
-    /// Creates the listener for one tunnel: stale-socket cleanup, bind,
-    /// then permissions `0660` and group ownership.
-    fn bind_tunnel_socket(&self, path: &Path) -> Result<UnixListener, SocketError> {
+    /// Creates the listener for one tunnel: stale-socket cleanup, bind, then
+    /// ownership by the tunnel's owner and mode `0600`. Only the owner may use the
+    /// tunnel, because it is a route to a remote Docker daemon.
+    fn bind_tunnel_socket(&self, path: &Path, owner_uid: u32) -> Result<UnixListener, SocketError> {
         prepare_socket_path(path)?;
         let listener = UnixListener::bind(path).map_err(SocketError::Io)?;
-        self.secure_socket(path).map_err(SocketError::Io)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(SocketError::Io)?;
+        std::os::unix::fs::chown(path, Some(owner_uid), None).map_err(SocketError::Io)?;
         Ok(listener)
-    }
-
-    fn secure_socket(&self, path: &Path) -> io::Result<()> {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))?;
-        std::os::unix::fs::chown(path, None, self.group_gid)?;
-        Ok(())
     }
 
     /// Serves the control socket until SIGTERM. On SIGTERM it stops accepting,
@@ -283,7 +263,8 @@ impl Daemon {
         })?;
         let listener =
             UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
-        self.secure_socket(&path)?;
+        // Open to every local user: the daemon's owner checks decide what each user may change.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666))?;
         notice!(version = env!("CARGO_PKG_VERSION"), pid = std::process::id(), uid = current_uid(), socket = %path.display(), "dockssh daemon started");
 
         let mut term = signal(SignalKind::terminate())?;
@@ -342,22 +323,11 @@ impl Daemon {
 
     async fn handle_conn(&self, stream: UnixStream) -> Result<()> {
         let cred = stream.peer_cred()?;
-        let allowed = authz::is_allowed(
-            cred.uid(),
-            cred.gid(),
-            &read_or_empty("/etc/passwd"),
-            &read_or_empty("/etc/group"),
-            &self.cfg.group,
-        );
 
         let (read_half, mut write_half) = stream.into_split();
         let mut lines = BufReader::new(read_half.take(MAX_REQUEST_BYTES)).lines();
         let response = match lines.next_line().await? {
             None => return Ok(()),
-            Some(_) if !allowed => Response::err(
-                ErrorCode::PermissionDenied,
-                format!("uid {} is not allowed to use dockssh", cred.uid()),
-            ),
             Some(line) => match serde_json::from_str::<Request>(&line) {
                 Err(e) => Response::err(ErrorCode::InvalidInput, format!("bad request: {e}")),
                 Ok(req) if req.version != PROTOCOL_VERSION => Response::err(
@@ -426,7 +396,9 @@ impl Daemon {
         validate_record(&record).map_err(|e| fail(ErrorCode::InvalidInput, e.to_string()))?;
         self.ensure_name_free(&record.name).await?;
         for t in &record.target_hosts {
-            if let Err(e) = session::check_key_file(std::path::Path::new(&t.key_path), record.owner_uid) {
+            if let Err(e) =
+                session::check_key_file(std::path::Path::new(&t.key_path), record.owner_uid)
+            {
                 notice!(tunnel = %record.name, key = %t.key_path, uid = record.owner_uid, error = %e, "refused tunnel: key not usable by this caller");
                 return Err(fail(ErrorCode::InvalidInput, format!("{}: {e}", t.host)));
             }
@@ -452,7 +424,7 @@ impl Daemon {
         record.updated_at = now;
 
         let socket_path = self.socket_path(&record.name);
-        let listener = self.bind_tunnel_socket(&socket_path)?;
+        let listener = self.bind_tunnel_socket(&socket_path, record.owner_uid)?;
 
         match inner.store.insert_if_absent(&record) {
             Ok(true) => {}
@@ -502,7 +474,10 @@ impl Daemon {
 
     /// Reaches each target once and reads `/info`. An unreachable target is only
     /// logged, as long as at least one target is usable.
-    async fn verify_targets(&self, record: &TunnelRecord) -> Result<Vec<(String, String)>, (ErrorCode, String)> {
+    async fn verify_targets(
+        &self,
+        record: &TunnelRecord,
+    ) -> Result<Vec<(String, String)>, (ErrorCode, String)> {
         let settings = self.settings();
         let mut usable = 0usize;
         let mut problems = Vec::new();
@@ -649,9 +624,10 @@ impl Daemon {
             .filter(|(_, t)| {
                 (caller_uid == 0 || t.shared.record.owner_uid == caller_uid)
                     && !matches!(
-                    t.shared.state(),
-                    TunnelState::Active | TunnelState::Draining
-                ) && t.shared.active_streams() == 0
+                        t.shared.state(),
+                        TunnelState::Active | TunnelState::Draining
+                    )
+                    && t.shared.active_streams() == 0
                     && std::fs::symlink_metadata(&t.socket_path).is_err()
             })
             .map(|(name, _)| name.clone())
@@ -693,21 +669,51 @@ impl Daemon {
     /// Prometheus text: process counters plus per-tunnel gauges and counters.
     async fn metrics(&self) -> OpResult {
         use crate::metrics::{counter, label};
-        use std::sync::atomic::Ordering::Relaxed;
         use std::fmt::Write as _;
+        use std::sync::atomic::Ordering::Relaxed;
 
         let inner = self.inner.lock().await;
         let mut out = String::new();
-        counter(&mut out, "dockssh_streams_served_total", "Client streams relayed.", crate::metrics::STREAMS_SERVED.load(Relaxed));
-        counter(&mut out, "dockssh_streams_refused_total", "Client requests refused with 503.", crate::metrics::STREAMS_REFUSED.load(Relaxed));
-        counter(&mut out, "dockssh_probes_ok_total", "Successful host probes.", crate::metrics::PROBES_OK.load(Relaxed));
-        counter(&mut out, "dockssh_probes_failed_total", "Failed host probes.", crate::metrics::PROBES_FAILED.load(Relaxed));
-        counter(&mut out, "dockssh_owner_refusals_total", "Changes refused because the caller is not the owner.", crate::metrics::OWNER_REFUSALS.load(Relaxed));
+        counter(
+            &mut out,
+            "dockssh_streams_served_total",
+            "Client streams relayed.",
+            crate::metrics::STREAMS_SERVED.load(Relaxed),
+        );
+        counter(
+            &mut out,
+            "dockssh_streams_refused_total",
+            "Client requests refused with 503.",
+            crate::metrics::STREAMS_REFUSED.load(Relaxed),
+        );
+        counter(
+            &mut out,
+            "dockssh_probes_ok_total",
+            "Successful host probes.",
+            crate::metrics::PROBES_OK.load(Relaxed),
+        );
+        counter(
+            &mut out,
+            "dockssh_probes_failed_total",
+            "Failed host probes.",
+            crate::metrics::PROBES_FAILED.load(Relaxed),
+        );
+        counter(
+            &mut out,
+            "dockssh_owner_refusals_total",
+            "Changes refused because the caller is not the owner.",
+            crate::metrics::OWNER_REFUSALS.load(Relaxed),
+        );
 
-        let _ = writeln!(out, "# HELP dockssh_tunnels Tunnels by state.\n# TYPE dockssh_tunnels gauge");
+        let _ = writeln!(
+            out,
+            "# HELP dockssh_tunnels Tunnels by state.\n# TYPE dockssh_tunnels gauge"
+        );
         let mut by_state = std::collections::BTreeMap::new();
         for t in inner.tunnels.values() {
-            *by_state.entry(format!("{:?}", t.shared.state()).to_lowercase()).or_insert(0u64) += 1;
+            *by_state
+                .entry(format!("{:?}", t.shared.state()).to_lowercase())
+                .or_insert(0u64) += 1;
         }
         for (state, n) in by_state {
             let _ = writeln!(out, "dockssh_tunnels{{state=\"{state}\"}} {n}");
@@ -720,10 +726,23 @@ impl Daemon {
         for (name, t) in &inner.tunnels {
             let name = label(name);
             let (reconnects, failovers, switches) = t.shared.counters();
-            let _ = writeln!(out, "dockssh_tunnel_active_streams{{tunnel=\"{name}\"}} {}", t.shared.active_streams());
-            let _ = writeln!(out, "dockssh_tunnel_reconnects_total{{tunnel=\"{name}\"}} {reconnects}");
-            let _ = writeln!(out, "dockssh_tunnel_failovers_total{{tunnel=\"{name}\"}} {failovers}");
-            let _ = writeln!(out, "dockssh_tunnel_switches_total{{tunnel=\"{name}\"}} {switches}");
+            let _ = writeln!(
+                out,
+                "dockssh_tunnel_active_streams{{tunnel=\"{name}\"}} {}",
+                t.shared.active_streams()
+            );
+            let _ = writeln!(
+                out,
+                "dockssh_tunnel_reconnects_total{{tunnel=\"{name}\"}} {reconnects}"
+            );
+            let _ = writeln!(
+                out,
+                "dockssh_tunnel_failovers_total{{tunnel=\"{name}\"}} {failovers}"
+            );
+            let _ = writeln!(
+                out,
+                "dockssh_tunnel_switches_total{{tunnel=\"{name}\"}} {switches}"
+            );
         }
         to_value(out)
     }
@@ -819,8 +838,8 @@ fn current_uid() -> u32 {
         .unwrap_or(u32::MAX)
 }
 
-/// Only the tunnel's owner or root may change or remove it. Any member of the `dockssh`
-/// group may still list and inspect tunnels.
+/// Only the tunnel's owner or root may change or remove it. Any local user may list and
+/// inspect tunnels.
 fn check_owner(caller_uid: u32, owner_uid: u32, name: &str) -> Result<(), (ErrorCode, String)> {
     if caller_uid == 0 || caller_uid == owner_uid {
         return Ok(());

@@ -1,6 +1,5 @@
 //! dockssh: one binary. `dockssh --server` runs the daemon; anything else is the CLI.
 
-mod authz;
 mod cli;
 mod commands;
 mod daemon;
@@ -65,7 +64,6 @@ fn run_server(cli: &Cli) -> ExitCode {
     let cfg = daemon::Config {
         run_dir: cli.run_dir.clone(),
         state_dir: cli.state_dir.clone(),
-        group: cli.group.clone(),
         known_hosts,
         connect_timeout: Duration::from_secs(cli.connect_timeout),
         channel_timeout: Duration::from_secs(cli.channel_timeout),

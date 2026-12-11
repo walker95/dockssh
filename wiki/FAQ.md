@@ -1,8 +1,8 @@
 # FAQ
 
 **Do I need root to use dockssh?**
-No. The daemon runs as root, and you need to be in the `dockssh` group (or be root) to use
-the control socket. You create tunnels with your own key.
+No. The daemon runs as root. Any local user can use the control socket, and you create
+tunnels with your own key.
 
 **Can I use it with a single Docker host, not a Swarm?**
 Yes. Any Docker host works: standalone, Swarm manager, or Swarm worker. Only the host's

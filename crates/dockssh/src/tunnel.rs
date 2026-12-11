@@ -407,7 +407,14 @@ impl Shared {
                     self.record.remote_sock.clone(),
                 )
             };
-            let result = probe_cached(&target, policy, &self.settings, &remote, self.knobs.probe_interval).await;
+            let result = probe_cached(
+                &target,
+                policy,
+                &self.settings,
+                &remote,
+                self.knobs.probe_interval,
+            )
+            .await;
             let mut inner = self.inner.lock().unwrap();
             let host = &mut inner.hosts[idx];
             match result {
@@ -741,10 +748,14 @@ async fn serve_client(shared: Arc<Shared>, mut local: UnixStream) {
                 refuse(&mut local, "could not forward the request").await;
             } else {
                 match copy_bidirectional(&mut local, &mut remote).await {
-                    Ok((up, down)) => debug!(tunnel = %shared.record.name, stream = stream_id, up, down, elapsed_ms = started.elapsed().as_millis() as u64, "stream closed"),
+                    Ok((up, down)) => {
+                        debug!(tunnel = %shared.record.name, stream = stream_id, up, down, elapsed_ms = started.elapsed().as_millis() as u64, "stream closed")
+                    }
                     // A client that disconnects mid-stream (Ctrl-C on `logs -f`) surfaces
                     // as a broken pipe. That is a normal end, not a fault.
-                    Err(e) => debug!(tunnel = %shared.record.name, stream = stream_id, error = %e, elapsed_ms = started.elapsed().as_millis() as u64, "stream ended"),
+                    Err(e) => {
+                        debug!(tunnel = %shared.record.name, stream = stream_id, error = %e, elapsed_ms = started.elapsed().as_millis() as u64, "stream ended")
+                    }
                 }
             }
         }
@@ -944,9 +955,20 @@ mod retry_tests {
     fn failed_tunnel_retries_only_after_the_cooldown() {
         let failed = Instant::now();
         let cooldown = Duration::from_secs(60);
-        assert!(!retry_due(Some(failed), failed + Duration::from_secs(59), cooldown));
-        assert!(retry_due(Some(failed), failed + Duration::from_secs(60), cooldown));
-        assert!(retry_due(None, failed, cooldown), "no recorded failure means retry is allowed");
+        assert!(!retry_due(
+            Some(failed),
+            failed + Duration::from_secs(59),
+            cooldown
+        ));
+        assert!(retry_due(
+            Some(failed),
+            failed + Duration::from_secs(60),
+            cooldown
+        ));
+        assert!(
+            retry_due(None, failed, cooldown),
+            "no recorded failure means retry is allowed"
+        );
     }
 }
 
@@ -970,7 +992,11 @@ async fn probe_cached(
     remote: &str,
     ttl: Duration,
 ) -> Result<session::Probe, session::SessionError> {
-    let key = format!("{target}|{}|{}|{remote}", target.key_path.display(), target.owner_uid);
+    let key = format!(
+        "{target}|{}|{}|{remote}",
+        target.key_path.display(),
+        target.owner_uid
+    );
     let cache = PROBE_CACHE.get_or_init(|| StdMutex::new(HashMap::new()));
     if let Some(hit) = cache.lock().unwrap().get(&key) {
         if hit.at.elapsed() < ttl {
@@ -979,11 +1005,17 @@ async fn probe_cached(
         }
     }
     let permits = PROBE_PERMITS.get_or_init(|| Semaphore::new(MAX_CONCURRENT_PROBES));
-    let _permit = permits.acquire().await.expect("probe semaphore is never closed");
+    let _permit = permits
+        .acquire()
+        .await
+        .expect("probe semaphore is never closed");
     let probe = session::probe(target, policy, settings, remote).await?;
-    cache
-        .lock()
-        .unwrap()
-        .insert(key, CachedProbe { at: Instant::now(), probe: probe.clone() });
+    cache.lock().unwrap().insert(
+        key,
+        CachedProbe {
+            at: Instant::now(),
+            probe: probe.clone(),
+        },
+    );
     Ok(probe)
 }

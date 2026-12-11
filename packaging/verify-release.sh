@@ -10,7 +10,8 @@ TARBALL=${2:?usage: verify-release.sh <allowed_signers> <tarball>}
 DIR=$(cd "$(dirname "$TARBALL")" && pwd)
 NAME=$(basename "$TARBALL")
 
-(cd "$DIR" && grep " $NAME\$" SHA256SUMS | sha256sum -c -)
+if command -v sha256sum >/dev/null 2>&1; then CHECK="sha256sum -c -"; else CHECK="shasum -a 256 -c -"; fi
+(cd "$DIR" && grep " $NAME\$" SHA256SUMS | $CHECK)
 ssh-keygen -Y verify -f "$SIGNERS" -I release@dockssh -n dockssh-release \
   -s "$DIR/SHA256SUMS.sig" < "$DIR/SHA256SUMS"
 echo "release verified: $NAME"

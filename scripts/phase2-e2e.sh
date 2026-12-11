@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Phase 2 end-to-end checks that need real users, signals and a real crash.
-# Runs ON the Linux build node as root. Creates two test users and the
-# `dockssh` group, and removes them again on exit.
+# Runs ON the Linux build node as root. Creates two test users and removes
+# them again on exit.
 #
 # Usage: phase2-e2e.sh <path-to-dockssh-binary>
 set -uo pipefail
@@ -12,7 +12,6 @@ BIN=$WORK/bin/dockssh
 RUN=$WORK/run
 STATE=$WORK/state
 OUTSIDER=dsx-outsider
-MEMBER=dsx-member
 PASS=0
 FAIL=0
 
@@ -27,20 +26,13 @@ cleanup() {
   sleep 0.3
   rm -rf "$WORK"
   userdel "$OUTSIDER" 2>/dev/null
-  userdel "$MEMBER" 2>/dev/null
-  # Remove the group only if this run created it.
-  if [ "${CREATED_GROUP:-0}" = 1 ]; then groupdel dockssh 2>/dev/null; fi
 }
 trap cleanup EXIT
 
 rm -rf "$WORK"; mkdir -p "$WORK/bin" "$RUN" "$STATE"
 cp "$BIN_SRC" "$BIN"; chmod 755 "$WORK" "$WORK/bin" "$BIN"
 
-if ! getent group dockssh >/dev/null; then
-  groupadd dockssh; CREATED_GROUP=1
-fi
 id "$OUTSIDER" >/dev/null 2>&1 || useradd --no-create-home --shell /usr/sbin/nologin "$OUTSIDER"
-id "$MEMBER" >/dev/null 2>&1 || useradd --no-create-home --shell /usr/sbin/nologin -G dockssh "$MEMBER"
 
 start_daemon() {
   "$BIN" --server --run-dir "$RUN" --state-dir "$STATE" >>"$WORK/daemon.log" 2>&1 &
@@ -63,19 +55,14 @@ KEY=/etc/ssh/ssh_host_ed25519_key   # any absolute, existing file works for Phas
 check "root may create a tunnel" $?
 
 echo "== permissions"
-# Layer 1: file mode on ctl.sock (0660, group dockssh). Outsider cannot open it.
+# ctl.sock is open to every local user. Owner checks decide what each user may change.
+[ "$(stat -c %a "$RUN/ctl.sock")" = 666 ]; check "ctl.sock is mode 666" $?
 as_user "$OUTSIDER" list >/dev/null 2>&1
-rc=$?
-[ "$rc" -eq 3 ]; check "outsider blocked by socket mode (exit 3, cannot reach)" $?
-
-# Layer 2: SO_PEERCRED check. Open the socket to everyone to test the daemon's own check.
-chmod 0666 "$RUN/ctl.sock"
-out=$(as_user "$OUTSIDER" list 2>&1); rc=$?
-[ "$rc" -eq 4 ] && echo "$out" | grep -q 'not allowed'; check "outsider denied by daemon peer check (exit 4)" $?
-chmod 0660 "$RUN/ctl.sock"
-
-setpriv --reuid="$MEMBER" --regid="$MEMBER" --groups dockssh "$BIN" --run-dir "$RUN" list >/dev/null 2>&1
-check "group member allowed" $?
+check "any local user may list (exit 0)" $?
+out=$(as_user "$OUTSIDER" destroy seed 2>&1); rc=$?
+[ "$rc" -eq 4 ] && echo "$out" | grep -q 'belongs to uid'; check "outsider cannot destroy root's tunnel (exit 4)" $?
+[ "$(stat -c %a "$RUN/tunnels/seed.sock")" = 600 ]; check "tunnel socket is mode 600" $?
+[ "$(stat -c %u "$RUN/tunnels/seed.sock")" = 0 ]; check "tunnel socket is owned by the tunnel owner (root)" $?
 
 echo "== crash during writes"
 # Sequential creates run in the background. The daemon is SIGKILLed while

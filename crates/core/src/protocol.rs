@@ -47,7 +47,9 @@ pub enum Op {
     },
     DbList,
     /// Scan the state database. Without `apply` only reports. With `apply`, backs up and deletes unreadable records. Root only.
-    DbRepair { apply: bool },
+    DbRepair {
+        apply: bool,
+    },
     /// Prometheus text exposition of the daemon's counters and tunnel gauges.
     Metrics,
 }

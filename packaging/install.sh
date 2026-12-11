@@ -5,7 +5,7 @@
 #   ./install.sh --uninstall   stop the service and remove the binary, unit and completions;
 #                              keeps /var/lib/dockssh (records, known_hosts)
 #   ./install.sh --uninstall --purge
-#                              also removes /var/lib/dockssh, /etc/dockssh, and the user and group
+#                              also removes /var/lib/dockssh and /etc/dockssh
 set -eu
 
 PREFIX=${PREFIX:-/usr}
@@ -40,10 +40,8 @@ ZSH_COMP=/usr/share/zsh/site-functions/_dockssh
 FISH_COMP=/usr/share/fish/vendor_completions.d/dockssh.fish
 
 if [ "$ACTION" = install ]; then
-  # The daemon runs as root. The dockssh group only controls who may use the socket.
-  getent group dockssh >/dev/null || groupadd --system dockssh
-
-  install -d -m 0750 -o root -g dockssh /etc/dockssh
+  # The daemon runs as root. ctl.sock is open to every local user; owner checks apply.
+  install -d -m 0755 -o root -g root /etc/dockssh
   install -d -m 0700 -o root -g root /var/lib/dockssh
 
   install -m 0755 "$HERE/bin/dockssh" "$BIN"
@@ -78,7 +76,6 @@ fi
 
 if [ "$PURGE" -eq 1 ]; then
   rm -rf /var/lib/dockssh /etc/dockssh
-  getent group dockssh >/dev/null && groupdel dockssh 2>/dev/null || true
   echo "dockssh removed, including state and configuration"
 else
   echo "dockssh removed. State kept in /var/lib/dockssh (use --purge to remove it)"

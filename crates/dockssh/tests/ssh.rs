@@ -273,7 +273,7 @@ fn strict_policy_refuses_unknown_host_key() {
     let d = Daemon::start();
     std::fs::write(d.known_hosts(), b"").unwrap();
 
-    let out = run_create(&d, "strict", &t, &[]);
+    let out = run_create(&d, "strict", &t, &["--host-key-policy", "strict"]);
     assert_eq!(code(&out), 1, "{}", stderr(&out));
     assert!(
         stderr(&out).contains("unknown host key"),
@@ -449,7 +449,11 @@ fn destroy_of_an_open_idle_session_needs_no_force() {
     assert!(d.cli(&["wake", "busy"]).status.success());
     // No streams are in flight, so destroy closes the session without --force.
     let out = d.cli(&["destroy", "busy"]);
-    assert!(out.status.success(), "destroy with zero streams: {}", stderr(&out));
+    assert!(
+        out.status.success(),
+        "destroy with zero streams: {}",
+        stderr(&out)
+    );
 }
 
 #[test]
@@ -458,7 +462,11 @@ fn create_accepts_the_node_and_reports_its_swarm_role() {
     let d = Daemon::start();
     keyscan_into(&d.known_hosts(), &t.host, t.port);
     let out = run_create(&d, "role", &t, &[]);
-    assert!(out.status.success(), "a non-swarm host must be accepted: {}", stderr(&out));
+    assert!(
+        out.status.success(),
+        "a non-swarm host must be accepted: {}",
+        stderr(&out)
+    );
     let v: Value = serde_json::from_slice(&d.cli(&["inspect", "role", "--json"]).stdout).unwrap();
     assert_eq!(v["hosts"][0]["swarm_role"], "standalone");
 }

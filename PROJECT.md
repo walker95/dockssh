@@ -81,7 +81,7 @@ Both modes come from one `clap` definition. `--server` must be the only mode fla
 **Control plane (`ctl.sock`)**
 - Line-delimited JSON request/response protocol with a `version` field.
 - Operations: `create`, `destroy`, `list`, `inspect`, `wake`, `sleep`, `prune`.
-- Authorization: the daemon checks peer credentials (`SO_PEERCRED`) on every connection. Only `root` and members of group `dockssh` may connect. Socket mode `0660`, owner `dockssh`.
+- Authorization: the daemon reads peer credentials (`SO_PEERCRED`) for owner checks. `ctl.sock` is open to every local user (mode `0666`). Tunnel sockets are owned by the tunnel owner, mode `0600`. The `dockssh` group was removed in 0.1.1.
 
 **Metadata store (`redb`, `/var/lib/dockssh/tunnels.redb`)**
 - Record fields: `name`, `socket_path`, `target_hosts[]` (each with `host`, `ssh_port`, `ssh_user`, `key_path`), `remote_sock`, `idle_ttl_secs`, `max_streams`, `host_key_policy`, `created_at`, `updated_at`.
@@ -89,7 +89,7 @@ Both modes come from one `clap` definition. `--server` must be the only mode fla
 - On startup, all records are loaded and each tunnel is restored in `Idle` state.
 
 **Tunnel listener and relay**
-- One Unix listener per tunnel at `/run/dockssh/tunnels/<name>.sock`, mode `0660`.
+- One Unix listener per tunnel at `/run/dockssh/tunnels/<name>.sock`, mode `0600`, owned by the tunnel owner.
 - Stale socket files are removed only if they are sockets and not bound by a live listener.
 - Each accepted client connection is relayed with `copy_bidirectional`, handling half-close correctly.
 
@@ -103,7 +103,7 @@ Both modes come from one `clap` definition. `--server` must be the only mode fla
 - When the idle timer expires, the SSH session is closed. The local listener and `redb` record stay in place.
 
 **Systemd service**
-- Service user and group `dockssh`. `RuntimeDirectory=dockssh` (`/run/dockssh`), `StateDirectory=dockssh` (`/var/lib/dockssh`).
+- Service runs as root. `RuntimeDirectory=dockssh` (`/run/dockssh`), `StateDirectory=dockssh` (`/var/lib/dockssh`).
 - `ProtectSystem=strict`, `ReadWritePaths=` limited to runtime and state dirs, `NoNewPrivileges=true`, `PrivateTmp=true`, `ProtectHome=true`.
 - `LimitNOFILE` set from config (default 65536).
 
@@ -250,7 +250,7 @@ Deviations from the plan, to resolve later:
 - `#[global_allocator]` set to `tikv-jemallocator` in the binary, active in both modes.
 - `ctl.sock` server with versioned JSON protocol and `SO_PEERCRED` authorization.
 - CLI client using the protocol.
-- Per-tunnel Unix listeners: create, remove, stale-socket cleanup, permissions `0660`.
+- Per-tunnel Unix listeners: create, remove, stale-socket cleanup, permissions `0600`, owned by the tunnel owner.
 - Startup recovery: load records from `redb`, bind listeners, set state `Idle`.
 - `create`, `destroy`, `list`, `inspect`, `prune`, `wake`, `sleep`. `wake` and `sleep` change state only, with no SSH yet.
 - `docker context create/update/remove` helpers in CLI, with rollback if the daemon call fails.
@@ -263,7 +263,7 @@ Deviations from the plan, to resolve later:
 - Help: every subcommand's `--help` exits 0 and contains at least one `Examples:` block. Each example command is parsed by `clap` in a test, so examples cannot drift from the real flags.
 - Completions: generated scripts for bash, zsh, and fish are non-empty and mention every subcommand. Bash script is sourced in a test shell and completes `dockssh cr` to `create`.
 - Authorization: connection from a non-permitted UID is rejected. Run as a non-root user with a helper that sets UID, or use a mock credential provider behind a trait.
-- Socket lifecycle: create → socket exists with mode `0660`. Destroy → socket gone. Daemon restart → socket re-created.
+- Socket lifecycle: create → socket exists with mode `0600`. Destroy → socket gone. Daemon restart → socket re-created.
 - Stale socket: regular file at the target path is not deleted. Stale Unix socket with no listener is replaced. Socket with a live listener causes `create` to fail.
 - Path safety: symlink at socket path is not followed or removed.
 - Concurrency: 50 parallel `create` calls with distinct names all succeed. 50 parallel calls with the same name → exactly one succeeds.
@@ -455,7 +455,7 @@ Not done, and why:
 | --- | --- | --- | --- |
 | R1 | `russh` lacks or mishandles stream-local forwarding | Phase 0 spike before committing. Pin version. Fallback: spawn the system `ssh` binary with a Unix-socket forward (`-L <local.sock>:<remote.sock>`). Slower and less controllable, but works | 0 |
 | R2 | `russh` API churn breaks builds | Pin exact versions. Update deliberately with tests | All |
-| R3 | Control socket abused by local users | `SO_PEERCRED` check. Group-restricted socket. Security tests | 2 |
+| R3 | Control socket abused by local users | `SO_PEERCRED` owner checks. Socket open to all local users by design (0.1.1). Security tests | 2 |
 | R4 | Silent SSH trust on first use | Explicit host key policy. No default TOFU | 3 |
 | R5 | Leaked streams or SSH sessions under load | Stream counter invariant. Task-leak tests. Fault injection | 4 |
 | R6 | `redb` corruption after crash | Crash test. Schema version check. `db repair` with backup | 1, 5 |

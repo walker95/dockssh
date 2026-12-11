@@ -45,7 +45,7 @@ docker build .
 dockssh destroy job-42   # refuses only while streams are in flight; --force overrides
 ```
 
-Keys: the daemon reads the key file you give with `--key`. Keep keys outside `/tmp` and `/var/tmp`, because the service has a private `/tmp` (`PrivateTmp=yes`). The file must be owned by
+Keys: without `--key`, dockssh uses `~/.ssh/id_ed25519` of the user running it. The daemon reads the key file you give with `--key`. Keep keys outside `/tmp` and `/var/tmp`, because the service has a private `/tmp` (`PrivateTmp=yes`). The file must be owned by
 you, or you must be root, and it must not be readable by group or others. Any user's
 key works this way. Nothing needs copying.
 

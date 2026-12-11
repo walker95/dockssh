@@ -213,10 +213,19 @@ mod tests {
     #[test]
     fn plan_flags_only_unreadable_entries_for_deletion() {
         let raw = vec![
-            ("good".to_string(), serde_json::to_vec(&good("good")).unwrap()),
+            (
+                "good".to_string(),
+                serde_json::to_vec(&good("good")).unwrap(),
+            ),
             ("junk".to_string(), b"{not json".to_vec()),
-            ("wrongkey".to_string(), serde_json::to_vec(&good("other")).unwrap()),
-            ("Bad_Name".to_string(), serde_json::to_vec(&good("Bad_Name")).unwrap()),
+            (
+                "wrongkey".to_string(),
+                serde_json::to_vec(&good("other")).unwrap(),
+            ),
+            (
+                "Bad_Name".to_string(),
+                serde_json::to_vec(&good("Bad_Name")).unwrap(),
+            ),
         ];
         let findings = plan_repair(&raw);
         let by_key = |k: &str| findings.iter().find(|f| f.key == k).unwrap();
@@ -224,7 +233,11 @@ mod tests {
         assert_eq!(findings.len(), 3, "the good record has no finding");
         assert_eq!(by_key("junk").action, "delete");
         assert_eq!(by_key("wrongkey").action, "report");
-        assert_eq!(by_key("Bad_Name").action, "report", "invalid names are reported, not deleted");
+        assert_eq!(
+            by_key("Bad_Name").action,
+            "report",
+            "invalid names are reported, not deleted"
+        );
     }
 
     #[test]
@@ -237,7 +250,9 @@ mod tests {
     fn list_skips_unreadable_rows_and_reports_their_keys() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("t.redb")).unwrap();
-        store.insert_raw("good", &serde_json::to_vec(&good("good")).unwrap()).unwrap();
+        store
+            .insert_raw("good", &serde_json::to_vec(&good("good")).unwrap())
+            .unwrap();
         store.insert_raw("junk", b"\x00garbage").unwrap();
 
         let (records, corrupt) = store.list().unwrap();
@@ -250,7 +265,9 @@ mod tests {
     fn delete_keys_removes_only_the_given_rows() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("t.redb")).unwrap();
-        store.insert_raw("keep", &serde_json::to_vec(&good("keep")).unwrap()).unwrap();
+        store
+            .insert_raw("keep", &serde_json::to_vec(&good("keep")).unwrap())
+            .unwrap();
         store.insert_raw("drop", b"junk").unwrap();
 
         assert_eq!(store.delete_keys(&["drop".to_string()]).unwrap(), 1);

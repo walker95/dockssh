@@ -4,11 +4,10 @@ Each entry shows the message you see, what it means, and what to do.
 
 ## `cannot reach dockssh daemon at /run/dockssh/ctl.sock` (exit 3)
 
-The daemon is not running, or your user is not in the `dockssh` group.
+The daemon is not running.
 
 - Check: `systemctl status dockssh`.
 - Start it: `sudo systemctl start dockssh`.
-- Add yourself to the group: `sudo usermod -aG dockssh $USER`, then log in again.
 
 ## `ssh key: ... is readable by group or others; use chmod 600` (exit 2)
 
@@ -17,7 +16,7 @@ Fix the file mode: `chmod 600 /path/to/key`. The key check runs at create and at
 ## `ssh key: ... is owned by uid N, not by uid M; only the owner or root may use it` (exit 2)
 
 You are using a key that belongs to someone else. Use your own key, or run the command as
-root. The check exists so that a group member cannot use another user's key.
+root. The check exists so that one user cannot use another user's key.
 
 ## `host key: unknown host key SHA256:... for HOST:PORT`
 
@@ -29,7 +28,7 @@ Otherwise check the fingerprint with the host's owner, then add the key:
 ssh-keyscan HOST >> /var/lib/dockssh/known_hosts   # after you verify the fingerprint
 ```
 
-Or use `--host-key-policy accept-new` for the first connect, if you can verify the key another way.
+With the default `accept-new`, a new key is recorded automatically. Use `--host-key-policy strict` if you want unknown keys refused.
 
 ## `host key: host key for HOST:PORT changed`
 

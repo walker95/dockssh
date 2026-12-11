@@ -26,7 +26,7 @@ Daemon (systemd runs this):
 
 const CREATE_EXAMPLES: &str = "\
 Examples:
-  dockssh create ci --host 10.0.0.5 --key /etc/dockssh/id_ed25519
+  dockssh create ci --host 10.0.0.5
   dockssh create swarm --host 10.0.1.1 --host 10.0.1.2 --host 10.0.1.3 --key /etc/dockssh/id_ed25519 --context
   dockssh create ci --host 10.0.0.5 --key /etc/dockssh/id_ed25519 --print-uri";
 
@@ -101,7 +101,14 @@ pub struct Cli {
     pub run_dir: PathBuf,
 
     /// Log level of the daemon (server mode): error, warn, notice, info, debug, trace.
-    #[arg(long, global = true, env = "DOCKSSH_LOG", value_enum, default_value = "info", value_name = "LEVEL")]
+    #[arg(
+        long,
+        global = true,
+        env = "DOCKSSH_LOG",
+        value_enum,
+        default_value = "info",
+        value_name = "LEVEL"
+    )]
     pub log_level: LogLevel,
 
     /// Directory holding the state database (server mode).
@@ -115,15 +122,6 @@ pub struct Cli {
     pub state_dir: PathBuf,
 
     /// Group allowed to use the control socket. Root is always allowed.
-    #[arg(
-        long,
-        global = true,
-        env = "DOCKSSH_GROUP",
-        default_value = "dockssh",
-        value_name = "NAME"
-    )]
-    pub group: String,
-
     /// Known-hosts file for SSH host key checks (server mode). Defaults to <state-dir>/known_hosts.
     #[arg(long, global = true, env = "DOCKSSH_KNOWN_HOSTS", value_name = "PATH")]
     pub known_hosts: Option<PathBuf>,
@@ -296,8 +294,9 @@ pub enum ShellArg {
 
 #[derive(ValueEnum, Clone, Copy, Debug, Default)]
 pub enum PolicyArg {
-    #[default]
     Strict,
+    /// Default: a new host is trusted on first use. A key that later changes is still refused.
+    #[default]
     AcceptNew,
 }
 
@@ -314,9 +313,10 @@ pub struct CreateArgs {
     #[arg(long, default_value = "root", value_name = "USER")]
     pub user: String,
 
-    /// Absolute path to the SSH private key. Must be readable only by its owner.
+    /// Absolute path to the SSH private key. Defaults to ~/.ssh/id_ed25519 of the user running
+    /// dockssh. The file must be owned by you (or be root's) and not readable by group or others.
     #[arg(long, value_name = "PATH")]
-    pub key: PathBuf,
+    pub key: Option<PathBuf>,
 
     /// Default SSH port for hosts given without a port.
     #[arg(long, default_value_t = 22, value_name = "PORT")]
@@ -335,7 +335,7 @@ pub struct CreateArgs {
     pub max_streams: u32,
 
     /// How unknown SSH host keys are handled.
-    #[arg(long, value_enum, default_value_t = PolicyArg::Strict)]
+    #[arg(long, value_enum, default_value_t = PolicyArg::AcceptNew)]
     pub host_key_policy: PolicyArg,
 
     /// Also create a Docker context with the tunnel's name.

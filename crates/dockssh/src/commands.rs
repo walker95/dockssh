@@ -4,7 +4,7 @@
 use std::{
     io::{BufRead, BufReader, Write},
     os::unix::net::UnixStream,
-    path::Path,
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
@@ -134,11 +134,33 @@ fn parse_target(spec: &str, default_port: u16, user: &str, key: &str) -> TargetH
     }
 }
 
+/// The default key for the user running dockssh: `~/.ssh/id_ed25519` under `home`.
+pub fn default_key_path(home: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    home.map(|h| PathBuf::from(h).join(".ssh").join("id_ed25519"))
+}
+
 fn create(run_dir: &Path, args: CreateArgs) -> ExitCode {
-    let key = match std::path::absolute(&args.key) {
+    let key_path = match args.key.clone() {
+        Some(k) => k,
+        None => match default_key_path(std::env::var_os("HOME").as_deref()) {
+            Some(k) if k.exists() => k,
+            Some(k) => {
+                eprintln!(
+                    "error: no --key given and {} does not exist; pass --key PATH",
+                    k.display()
+                );
+                return ExitCode::from(EXIT_INVALID);
+            }
+            None => {
+                eprintln!("error: no --key given and HOME is not set; pass --key PATH");
+                return ExitCode::from(EXIT_INVALID);
+            }
+        },
+    };
+    let key = match std::path::absolute(&key_path) {
         Ok(p) => p.display().to_string(),
         Err(e) => {
-            eprintln!("error: key path {}: {e}", args.key.display());
+            eprintln!("error: key path {}: {e}", key_path.display());
             return ExitCode::from(EXIT_INVALID);
         }
     };
@@ -397,5 +419,20 @@ fn state_label(s: dockssh_core::TunnelState) -> &'static str {
         Draining => "draining",
         Backoff => "backoff",
         Failed => "failed",
+    }
+}
+
+#[cfg(test)]
+mod default_key_tests {
+    use super::*;
+
+    #[test]
+    fn default_key_is_id_ed25519_under_home() {
+        let home = std::ffi::OsStr::new("/home/ci");
+        assert_eq!(
+            default_key_path(Some(home)),
+            Some(PathBuf::from("/home/ci/.ssh/id_ed25519"))
+        );
+        assert_eq!(default_key_path(None), None);
     }
 }

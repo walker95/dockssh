@@ -54,5 +54,5 @@ arrives before it expires, the session closes. The tunnel stays, and goes back t
 ## Owner
 
 The user who creates a tunnel is its **owner**. Only the owner or root can change or remove
-it (`wake`, `sleep`, `destroy`, `prune`). Any member of the `dockssh` group can list and
+it (`wake`, `sleep`, `destroy`, `prune`). Any local user can list and
 inspect tunnels.

@@ -14,8 +14,9 @@ use dockssh_core::HostKeyPolicy;
 use russh::{
     client::{self, Handle},
     keys::{
+        decode_secret_key,
         known_hosts::{check_known_hosts_path, learn_known_hosts_path},
-        decode_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate,
+        HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate,
     },
     ChannelStream,
 };
@@ -128,7 +129,10 @@ pub fn read_key(path: &Path, owner_uid: u32) -> Result<russh::keys::PrivateKey, 
         .metadata()
         .map_err(|e| SessionError::KeyFile(format!("{}: {e}", path.display())))?;
     if !md.is_file() {
-        return Err(SessionError::KeyFile(format!("{} is not a regular file", path.display())));
+        return Err(SessionError::KeyFile(format!(
+            "{} is not a regular file",
+            path.display()
+        )));
     }
     if owner_uid != 0 && md.uid() != owner_uid {
         return Err(SessionError::KeyFile(format!(
@@ -438,7 +442,10 @@ mod tests {
         assert!(check_key_file(&key, own_uid()).is_ok());
 
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o400)).unwrap();
-        assert!(check_key_file(&key, own_uid()).is_ok(), "read-only owner is fine");
+        assert!(
+            check_key_file(&key, own_uid()).is_ok(),
+            "read-only owner is fine"
+        );
 
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(
@@ -446,7 +453,10 @@ mod tests {
         );
 
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o620)).unwrap();
-        assert!(check_key_file(&key, own_uid()).is_err(), "group write is also refused");
+        assert!(
+            check_key_file(&key, own_uid()).is_err(),
+            "group write is also refused"
+        );
     }
 
     #[test]
@@ -504,7 +514,9 @@ mod tests {
 #[cfg(test)]
 fn own_uid() -> u32 {
     use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(std::env::temp_dir()).map(|m| m.uid()).unwrap_or(0)
+    std::fs::metadata(std::env::temp_dir())
+        .map(|m| m.uid())
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -561,7 +573,10 @@ mod read_key_tests {
 /// The tunnel owner's `~/.ssh/known_hosts`, found from /etc/passwd. Root maps to /root.
 /// Set `DOCKSSH_OWNER_KNOWN_HOSTS=off` to ignore owner trust stores.
 pub fn owner_known_hosts(owner_uid: u32) -> Option<PathBuf> {
-    if std::env::var("DOCKSSH_OWNER_KNOWN_HOSTS").map(|v| v == "off").unwrap_or(false) {
+    if std::env::var("DOCKSSH_OWNER_KNOWN_HOSTS")
+        .map(|v| v == "off")
+        .unwrap_or(false)
+    {
         return None;
     }
     let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
@@ -572,7 +587,8 @@ pub fn owner_known_hosts(owner_uid: u32) -> Option<PathBuf> {
 fn home_for_uid(passwd: &str, uid: u32) -> Option<String> {
     passwd.lines().find_map(|line| {
         let fields: Vec<&str> = line.split(':').collect();
-        (fields.len() >= 6 && fields[2].parse::<u32>().ok() == Some(uid)).then(|| fields[5].to_string())
+        (fields.len() >= 6 && fields[2].parse::<u32>().ok() == Some(uid))
+            .then(|| fields[5].to_string())
     })
 }
 

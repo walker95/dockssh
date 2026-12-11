@@ -169,7 +169,7 @@ fn create_list_wake_sleep_destroy() {
         .permissions()
         .mode()
         & 0o777;
-    assert_eq!(mode, 0o660, "tunnel socket must be 0660");
+    assert_eq!(mode, 0o600, "tunnel socket must be 0600");
 
     // No SSH target is reachable in this test. Wake must fail cleanly: exit 5, state failed.
     let out = d.cli(&["wake", "ci"]);
@@ -220,7 +220,7 @@ fn inspect_json_contains_record_and_runtime_fields() {
     assert_eq!(v["record"]["name"], "ci");
     assert_eq!(v["record"]["idle_ttl_secs"], 600);
     assert_eq!(v["record"]["max_streams"], 64);
-    assert_eq!(v["record"]["host_key_policy"], "strict");
+    assert_eq!(v["record"]["host_key_policy"], "accept-new");
     assert_eq!(v["record"]["target_hosts"][0]["host"], "10.0.0.5");
     assert_eq!(v["state"], "idle");
     assert_eq!(v["active_streams"], 0);
@@ -744,7 +744,10 @@ fn control_socket_survives_hostile_input() {
     }
 
     // The daemon still answers a valid request.
-    assert!(d.list_json().is_empty(), "daemon must still serve list after hostile input");
+    assert!(
+        d.list_json().is_empty(),
+        "daemon must still serve list after hostile input"
+    );
     d.create("after");
     assert_eq!(d.list_json().len(), 1);
 }
@@ -765,9 +768,18 @@ fn db_repair_on_a_clean_database_reports_nothing() {
 #[test]
 fn unknown_log_level_is_a_usage_error() {
     let out = Command::new(BIN)
-        .args(["--log-level", "verbose", "--run-dir", "/nonexistent", "list"])
+        .args([
+            "--log-level",
+            "verbose",
+            "--run-dir",
+            "/nonexistent",
+            "list",
+        ])
         .output()
         .unwrap();
     assert_eq!(code(&out), 2, "{}", stderr(&out));
-    assert!(stderr(&out).contains("notice"), "the error should list the valid levels");
+    assert!(
+        stderr(&out).contains("notice"),
+        "the error should list the valid levels"
+    );
 }
