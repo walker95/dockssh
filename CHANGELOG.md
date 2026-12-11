@@ -1,0 +1,46 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [0.1.0] - unreleased
+
+First release candidate.
+
+### Added
+
+- One binary: `dockssh` is the CLI, and `dockssh --server` runs the daemon.
+- Per-tunnel Unix socket usable as a Docker context. Docker API traffic is
+  relayed over one SSH session per tunnel, using `direct-streamlocal` channels.
+- Multi-host tunnels. The session goes to the lowest-latency healthy host, with
+  hysteresis (20% faster for 3 probes), failover, and a per-host cooldown.
+- Idle TTL (default 600 s). The SSH session closes only after the tunnel is fully idle.
+- Reconnect with exponential backoff and jitter. A tunnel is `failed` after 10
+  consecutive failed rounds, and `dockssh wake` recovers it.
+- `max_streams` per tunnel. Excess requests get HTTP 503 with a reason.
+- Host key policy per tunnel: `strict` (default) or `accept-new`. No silent trust.
+- Control socket authorization by peer credentials (`SO_PEERCRED`), restricted to
+  root and the `dockssh` group.
+- `inspect --json` with active host, per-host RTT, counters, and warnings.
+- `db repair`: reports damaged records. With `--apply` (root only), backs them up
+  and removes the unreadable ones.
+- Graceful shutdown on SIGTERM: stops accepting, drains streams for up to 30 s,
+  then closes sessions.
+- Bash, zsh and fish completion, and `--help` with examples for every command.
+- Static musl release tarball with a hardened systemd unit and `install.sh`.
+
+### Changed
+
+- The daemon runs as root and reads any user's SSH key, so no copies or ACLs are needed.
+  A key must be owned by the creating user, or the user must be root.
+- `--log-level` and `DOCKSSH_LOG` take `error`, `warn`, `notice`, `info` (default), `debug`, or `trace`.
+- `db repair`, `inspect` and `create` show each host's Swarm role. Any Docker host is accepted.
+- `destroy` refuses only while streams are in flight. `wake` is optional.
+
+### Security
+
+
+- Refuses SSH private keys that are symlinks or readable by group or others.
+- Refuses symlinks and foreign files at socket paths. Never removes or follows them.
+- Systemd unit: `ProtectSystem=strict`, no capabilities, `NoNewPrivileges`,
+  `RestrictAddressFamilies`, `MemoryDenyWriteExecute`, and related options.

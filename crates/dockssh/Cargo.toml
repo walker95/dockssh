@@ -1,0 +1,28 @@
+[package]
+name = "dockssh"
+description = "Multiplex Docker API access to remote hosts over one SSH session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dockssh-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+redb.workspace = true
+russh.workspace = true
+clap.workspace = true
+clap_complete.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tikv-jemallocator.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+proptest.workspace = true
+assert_cmd.workspace = true
+predicates.workspace = true
+tempfile.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,60 @@
+[Unit]
+Description=dockssh daemon: Docker API tunnels over one SSH session
+Documentation=file:///usr/share/doc/dockssh/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Runs as root so that any user's SSH key can be read, without ACLs or copies.
+# The daemon listens on a local Unix socket only, and its key checks and sandbox limit what it can do.
+# Optional overrides such as DOCKSSH_LOG or timeouts. The leading '-' means "ignore if missing".
+EnvironmentFile=-/etc/dockssh/dockssh.env
+ExecStart=/usr/bin/dockssh --server
+Restart=on-failure
+RestartSec=2s
+# In-flight streams get 30 s to drain on SIGTERM; leave headroom above that.
+TimeoutStopSec=40s
+KillMode=mixed
+KillSignal=SIGTERM
+
+RuntimeDirectory=dockssh
+RuntimeDirectoryMode=0750
+StateDirectory=dockssh
+StateDirectoryMode=0700
+UMask=0077
+LimitNOFILE=65536
+
+# Sandboxing. The daemon needs only Unix sockets, outbound TCP for SSH, and
+# read access to its config and keys.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/run/dockssh /var/lib/dockssh
+# Users' home directories are visible read-only, so any user's key can be used.
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+# Only the system calls a network service needs. Privileged and resource-control calls are refused.
+SystemCallFilter=@system-service @chown
+ProcSubset=pid
+ProtectProc=invisible
+RemoveIPC=yes
+# Only the capabilities used: read files regardless of owner, and change the socket group.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_CHOWN
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

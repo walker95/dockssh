@@ -1,0 +1,15 @@
+# Build output
+target/
+dist/
+
+# Local work and runtime files
+*.redb
+*.log
+.DS_Store
+
+# Keys and secrets must never be committed
+id_*
+*.pem
+*.key
+allowed_signers
+!packaging/allowed_signers.example

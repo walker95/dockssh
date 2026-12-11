@@ -1,0 +1,4 @@
+[toolchain]
+# Pinned to the toolchain used for CI builds on the build node.
+channel = "stable"
+components = ["rustfmt", "clippy"]
