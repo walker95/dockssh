@@ -31,8 +31,9 @@ dockssh metrics
 ```
 
 It prints Prometheus text. It includes counters for streams served and refused, probes
-ok and failed, and owner refusals. It also has per-tunnel gauges and counters: active
-streams, reconnects, failovers, and switches. Any local user can read them.
+ok and failed, owner refusals, and SSH connections by reason (wake, reconnect, failover,
+verify). It also has per-tunnel gauges and counters: active streams, reconnects, failovers,
+and switches. Any local user can read them.
 
 To collect them with Prometheus, write the output to a file on a schedule, and let
 node_exporter's textfile collector read it:

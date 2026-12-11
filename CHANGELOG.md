@@ -3,6 +3,21 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.5] - 2026-12-11
+
+Changes since 0.1.4.
+
+### Changed
+
+- A single failed probe no longer moves a tunnel. A host is marked unhealthy after three failed probes in a row.
+- `dockssh_ssh_connects_*_total` metrics count SSH connections by reason: wake, reconnect, failover, verify.
+- `install.sh` restarts a running `dockssh` service on upgrade, so the new binary takes effect.
+
+### Fixed
+
+- Clippy warning in host health check.
+- Daemon tests create their own key file instead of needing `/etc/dockssh/id_ed25519`.
+
 ## [0.1.4] - 2026-12-11
 
 Changes since 0.1.3.

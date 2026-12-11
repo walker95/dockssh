@@ -22,9 +22,10 @@ If the session drops, its streams fail. The next request opens a new session.
 
 ## Hosts and the active host
 
-A tunnel can list several hosts. Dockssh measures each host's connection time (its
-latency) and uses the fastest healthy host as the **active host**. It switches only when
-another host has been at least 20% faster for three probes in a row. This avoids flapping.
+A tunnel can list several hosts. Dockssh uses the fastest healthy host as the **active host**. The active host is
+probed over its open connection, and standby hosts are not probed. A tunnel keeps one
+connection, and it moves to another host only after the active host fails. A single
+failed probe does not count. The host is marked unhealthy after three failed probes in a row.
 
 If the active host fails, dockssh fails over to the next healthy host. A failed host stays
 out of rotation for a cooldown (60 seconds by default).

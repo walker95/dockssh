@@ -67,11 +67,16 @@ struct HostState {
     node_id: Option<String>,
     swarm_role: Option<String>,
     last_error: Option<String>,
+    /// Consecutive failed probes. The host is marked unhealthy only after several.
+    probe_failures: u32,
 }
+
+/// A single failed probe does not move the tunnel. Only this many in a row do.
+const PROBE_FAILURES_BEFORE_UNHEALTHY: u32 = 3;
 
 impl HostState {
     fn healthy_at(&self, now: Instant) -> bool {
-        self.unhealthy_until.map_or(true, |t| t <= now)
+        self.unhealthy_until.is_none_or(|t| t <= now)
     }
 }
 
@@ -157,6 +162,7 @@ impl Shared {
                     node_id: None,
                     swarm_role: None,
                     last_error: None,
+                    probe_failures: 0,
                 }
             })
             .collect();
@@ -284,6 +290,7 @@ impl Shared {
         }
         let was_dead = guard.take().is_some();
 
+        let mut reconnect = false;
         {
             let mut inner = self.inner.lock().unwrap();
             match inner.state {
@@ -295,6 +302,7 @@ impl Shared {
                 }
                 TunnelState::Active | TunnelState::Draining => {
                     // The session is missing or dead: go through Backoff to Connecting.
+                    reconnect = true;
                     apply(&mut inner, Event::Disconnected)?;
                     apply(&mut inner, Event::BackoffElapsed)?;
                     if was_dead {
@@ -317,6 +325,11 @@ impl Shared {
                 match session::connect(&target, policy, &self.settings).await {
                     Ok(s) => {
                         let s = Arc::new(s);
+                        if reconnect {
+                            crate::metrics::inc(&crate::metrics::SSH_CONNECTS_RECONNECT);
+                        } else {
+                            crate::metrics::inc(&crate::metrics::SSH_CONNECTS_WAKE);
+                        }
                         *guard = Some(Arc::clone(&s));
                         let mut inner = self.inner.lock().unwrap();
                         let previous = inner.active;
@@ -429,6 +442,7 @@ impl Shared {
                     crate::metrics::inc(&crate::metrics::PROBES_OK);
                     host.rtt = Some(p.rtt);
                     host.unhealthy_until = None;
+                    host.probe_failures = 0;
                     host.last_error = None;
                     host.swarm_role = Some(session::swarm_role(&p.info).to_string());
                     host.server_version = Some(p.info.server_version).filter(|v| !v.is_empty());
@@ -436,9 +450,12 @@ impl Shared {
                 }
                 Err(e) => {
                     crate::metrics::inc(&crate::metrics::PROBES_FAILED);
-                    host.rtt = None;
-                    host.unhealthy_until = Some(Instant::now() + self.knobs.unhealthy_cooldown);
+                    host.probe_failures += 1;
                     host.last_error = Some(e.to_string());
+                    if host.probe_failures >= PROBE_FAILURES_BEFORE_UNHEALTHY {
+                        host.rtt = None;
+                        host.unhealthy_until = Some(Instant::now() + self.knobs.unhealthy_cooldown);
+                    }
                 }
             }
         }
@@ -480,9 +497,6 @@ impl Shared {
         // Hysteresis applies whenever a session is open.
         let (decision_input, active) = {
             let inner = self.inner.lock().unwrap();
-            // The session is alive in both Active and Draining (idle, no streams).
-            // Hysteresis must keep running in Draining, or a tunnel that went idle
-            // after a failover would never move back to the faster host.
             if !matches!(inner.state, TunnelState::Active | TunnelState::Draining) {
                 return;
             }
@@ -493,8 +507,14 @@ impl Shared {
                 .iter()
                 .map(|h| (h.rtt, h.healthy_at(now)))
                 .collect();
-            let candidate = pick_candidate(&view).map(|i| (i, view[i].0.unwrap_or_default()));
             let active_rtt = if view[active].1 { view[active].0 } else { None };
+            // A healthy session is never replaced. A second connection is opened only
+            // after the active host fails, so a faster standby host is not switched to.
+            let candidate = if active_rtt.is_none() {
+                pick_candidate(&view).map(|i| (i, view[i].0.unwrap_or_default()))
+            } else {
+                None
+            };
             ((candidate, active_rtt, inner.streak), active)
         };
         let (candidate, active_rtt, prev) = decision_input;
@@ -514,6 +534,7 @@ impl Shared {
         };
         match session::connect(&target, policy, &self.settings).await {
             Ok(s) => {
+                crate::metrics::inc(&crate::metrics::SSH_CONNECTS_FAILOVER);
                 *self.session.lock().await = Some(Arc::new(s));
                 let mut inner = self.inner.lock().unwrap();
                 inner.active = Some(to);

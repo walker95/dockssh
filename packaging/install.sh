@@ -59,6 +59,12 @@ if [ "$ACTION" = install ]; then
 
   if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload
+    # On an upgrade, restart the running service so it uses the new binary.
+    # The daemon drains in-flight streams on SIGTERM first.
+    if systemctl is-active --quiet dockssh; then
+      systemctl restart dockssh
+      echo "dockssh restarted with the new binary"
+    fi
   fi
   echo "dockssh installed at $BIN"
   echo "Next: systemctl enable --now dockssh"

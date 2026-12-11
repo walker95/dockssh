@@ -10,6 +10,10 @@ pub static STREAMS_REFUSED: AtomicU64 = AtomicU64::new(0);
 pub static PROBES_OK: AtomicU64 = AtomicU64::new(0);
 pub static PROBES_FAILED: AtomicU64 = AtomicU64::new(0);
 pub static OWNER_REFUSALS: AtomicU64 = AtomicU64::new(0);
+pub static SSH_CONNECTS_WAKE: AtomicU64 = AtomicU64::new(0);
+pub static SSH_CONNECTS_RECONNECT: AtomicU64 = AtomicU64::new(0);
+pub static SSH_CONNECTS_FAILOVER: AtomicU64 = AtomicU64::new(0);
+pub static SSH_CONNECTS_VERIFY: AtomicU64 = AtomicU64::new(0);
 
 pub fn inc(counter: &AtomicU64) {
     counter.fetch_add(1, Ordering::Relaxed);

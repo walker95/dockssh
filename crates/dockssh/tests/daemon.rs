@@ -14,6 +14,23 @@ use std::{
 use serde_json::Value;
 use tempfile::TempDir;
 
+/// A key file the daemon can open for the create checks: mode 0600, owned by the test user.
+/// Tests never connect with it, so the contents do not matter.
+fn test_key() -> String {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = std::env::temp_dir().join(format!("dockssh-test-key-{}", std::process::id()));
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+    {
+        use std::io::Write;
+        f.write_all(b"not a real key\n").unwrap();
+    }
+    path.display().to_string()
+}
+
 const BIN: &str = env!("CARGO_BIN_EXE_dockssh");
 
 /// A running daemon, killed on drop.
@@ -81,7 +98,7 @@ impl Daemon {
             "--host",
             "10.0.0.5",
             "--key",
-            "/etc/dockssh/id_ed25519",
+            test_key().as_str(),
             "--no-verify",
         ])
     }
@@ -198,7 +215,7 @@ fn print_uri_outputs_only_the_uri() {
         "--host",
         "10.0.0.5",
         "--key",
-        "/etc/dockssh/id_ed25519",
+        test_key().as_str(),
         "--no-verify",
         "--print-uri",
     ]);
@@ -396,7 +413,7 @@ fn concurrent_creates_with_distinct_names_all_succeed() {
                         "--host",
                         "10.0.0.5",
                         "--key",
-                        "/etc/dockssh/id_ed25519",
+                        test_key().as_str(),
                         "--no-verify",
                     ],
                 )
@@ -428,7 +445,7 @@ fn concurrent_creates_with_same_name_yield_exactly_one_winner() {
                         "--host",
                         "10.0.0.5",
                         "--key",
-                        "/etc/dockssh/id_ed25519",
+                        test_key().as_str(),
                         "--no-verify",
                     ],
                 )
@@ -551,7 +568,7 @@ fn create_with_context_registers_docker_context() {
             "--host",
             "10.0.0.5",
             "--key",
-            "/etc/dockssh/id_ed25519",
+            test_key().as_str(),
             "--no-verify",
             "--context",
         ])
@@ -581,7 +598,7 @@ fn failed_docker_context_create_rolls_the_tunnel_back() {
             "--host",
             "10.0.0.5",
             "--key",
-            "/etc/dockssh/id_ed25519",
+            test_key().as_str(),
             "--no-verify",
             "--context",
         ])
@@ -739,7 +756,8 @@ fn control_socket_survives_hostile_input() {
         s.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
         let _ = s.write_all(&vec![b'a'; 256 * 1024]);
         let mut sink = Vec::new();
-        s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        // macOS rejects a timeout change on a socket the daemon already closed. The read below still returns.
+        let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
         let _ = s.read_to_end(&mut sink);
     }
 
@@ -754,6 +772,12 @@ fn control_socket_survives_hostile_input() {
 
 #[test]
 fn db_repair_on_a_clean_database_reports_nothing() {
+    // `db repair` is root only. Run it as root; skip for other users.
+    let uid = std::process::Command::new("id").arg("-u").output().unwrap();
+    if String::from_utf8_lossy(&uid.stdout).trim() != "0" {
+        eprintln!("skipped: needs root");
+        return;
+    }
     let d = Daemon::start();
     d.create("ci");
     let out = d.cli(&["db", "repair"]);

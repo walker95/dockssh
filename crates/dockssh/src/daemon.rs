@@ -492,7 +492,10 @@ impl Daemon {
                 owner_uid: record.owner_uid,
             };
             let sess = match session::connect(&target, record.host_key_policy, &settings).await {
-                Ok(s) => s,
+                Ok(s) => {
+                    crate::metrics::inc(&crate::metrics::SSH_CONNECTS_VERIFY);
+                    s
+                }
                 Err(e) => {
                     problems.push(format!("{target}: {e}"));
                     continue;
@@ -703,6 +706,30 @@ impl Daemon {
             "dockssh_owner_refusals_total",
             "Changes refused because the caller is not the owner.",
             crate::metrics::OWNER_REFUSALS.load(Relaxed),
+        );
+        counter(
+            &mut out,
+            "dockssh_ssh_connects_wake_total",
+            "SSH connections opened by the first request or a manual wake.",
+            crate::metrics::SSH_CONNECTS_WAKE.load(Relaxed),
+        );
+        counter(
+            &mut out,
+            "dockssh_ssh_connects_reconnect_total",
+            "SSH connections opened after the previous one was lost.",
+            crate::metrics::SSH_CONNECTS_RECONNECT.load(Relaxed),
+        );
+        counter(
+            &mut out,
+            "dockssh_ssh_connects_failover_total",
+            "SSH connections opened to a different host after a failure.",
+            crate::metrics::SSH_CONNECTS_FAILOVER.load(Relaxed),
+        );
+        counter(
+            &mut out,
+            "dockssh_ssh_connects_verify_total",
+            "SSH connections opened by create to verify a host.",
+            crate::metrics::SSH_CONNECTS_VERIFY.load(Relaxed),
         );
 
         let _ = writeln!(
