@@ -80,14 +80,40 @@ const MAX_KNOWN_HOSTS_BYTES: u64 = 1024 * 1024;
 /// A Docker `/info` reply larger than this is refused.
 const MAX_INFO_BYTES: u64 = 1024 * 1024;
 
-/// Opens a file the daemon reads on a user's behalf. No symlink is followed, and a FIFO
-/// or device cannot block the open. Callers check the metadata of the open file.
+/// Opens a file the daemon reads on a user's behalf. A symlink at the path is refused.
+///
+/// On Linux the path is first opened with `O_PATH`, which touches no device and runs no
+/// open handler, and only a regular file is then reopened for reading through
+/// `/proc/self/fd`. So the root daemon never really opens a FIFO, device, or other special
+/// file a user points it at. Callers check owner and mode on the returned file.
 fn open_user_file(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let handle = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+            .open(path)?;
+        if !handle.metadata()?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "not a regular file",
+            ));
+        }
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(format!("/proc/self/fd/{}", handle.as_raw_fd()))
+    }
+    // Other systems are for development only. The daemon is built and run on Linux.
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+    }
 }
 
 fn key_error(path: &Path, e: impl fmt::Display) -> SessionError {

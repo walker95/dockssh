@@ -3,6 +3,14 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Security
+
+- On Linux, a file the daemon reads for a user (the key, the owner's `known_hosts`) is
+  first opened with `O_PATH`, and only a regular file is reopened for reading. The root
+  daemon never really opens a FIFO, device, or other special file a user points it at.
+
 ## [0.1.6] - 2026-12-14
 
 Changes since 0.1.5.
