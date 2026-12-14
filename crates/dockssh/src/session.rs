@@ -1,10 +1,10 @@
-//! SSH session layer: connect and authenticate, enforce the host key policy,
-//! open direct-streamlocal channels to the remote Docker socket, and read
-//! `/info` for the Swarm check.
+//! SSH session layer: read the key, connect and authenticate, enforce the host key
+//! policy, open direct-streamlocal channels to the remote Docker socket, and read `/info`.
 
 use std::{
     fmt,
-    os::unix::fs::PermissionsExt,
+    fs::Metadata,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex as StdMutex},
     time::Duration,
@@ -73,30 +73,46 @@ impl fmt::Display for SessionError {
     }
 }
 
-/// Rejects a private key that is a symlink, not a regular file, or readable
-/// by group or others. Checked before any network traffic.
-pub fn check_key_file(path: &Path, owner_uid: u32) -> Result<(), SessionError> {
-    let md = std::fs::symlink_metadata(path)
-        .map_err(|e| SessionError::KeyFile(format!("{}: {e}", path.display())))?;
-    if md.file_type().is_symlink() {
-        return Err(SessionError::KeyFile(format!(
-            "{} is a symlink",
-            path.display()
-        )));
+/// A private key is a few KiB.
+const MAX_KEY_BYTES: u64 = 64 * 1024;
+/// An owner `known_hosts` file larger than this is ignored.
+const MAX_KNOWN_HOSTS_BYTES: u64 = 1024 * 1024;
+/// A Docker `/info` reply larger than this is refused.
+const MAX_INFO_BYTES: u64 = 1024 * 1024;
+
+/// Opens a file the daemon reads on a user's behalf. No symlink is followed, and a FIFO
+/// or device cannot block the open. Callers check the metadata of the open file.
+fn open_user_file(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
+fn key_error(path: &Path, e: impl fmt::Display) -> SessionError {
+    SessionError::KeyFile(format!("{}: {e}", path.display()))
+}
+
+/// One answer for every file a non-root caller may not use, so a key path cannot be used
+/// to learn whether another user's file exists, or what its owner or mode is.
+fn not_usable(path: &Path) -> SessionError {
+    SessionError::KeyFile(format!(
+        "{} does not exist, or is not a regular file owned by you",
+        path.display()
+    ))
+}
+
+/// The rules a private key file must meet: owned by the tunnel's owner (root may use
+/// any key), a regular file, and not readable or writable by group or others.
+fn check_key_metadata(path: &Path, md: &Metadata, owner_uid: u32) -> Result<(), SessionError> {
+    if owner_uid != 0 && md.uid() != owner_uid {
+        return Err(not_usable(path));
     }
     if !md.is_file() {
         return Err(SessionError::KeyFile(format!(
             "{} is not a regular file",
             path.display()
-        )));
-    }
-    // Only the tunnel's owner may use the key. Root may use any key.
-    use std::os::unix::fs::MetadataExt;
-    if owner_uid != 0 && md.uid() != owner_uid {
-        return Err(SessionError::KeyFile(format!(
-            "{} is owned by uid {}, not by uid {owner_uid}; only the owner or root may use it",
-            path.display(),
-            md.uid()
         )));
     }
     if md.permissions().mode() & 0o077 != 0 {
@@ -108,50 +124,111 @@ pub fn check_key_file(path: &Path, owner_uid: u32) -> Result<(), SessionError> {
     Ok(())
 }
 
+/// Checks a key path at create time, before any network traffic. A symlink is refused.
+pub fn check_key_file(path: &Path, owner_uid: u32) -> Result<(), SessionError> {
+    let md = match std::fs::symlink_metadata(path) {
+        Ok(md) => md,
+        Err(_) if owner_uid != 0 => return Err(not_usable(path)),
+        Err(e) => return Err(key_error(path, e)),
+    };
+    if owner_uid != 0 && md.uid() != owner_uid {
+        return Err(not_usable(path));
+    }
+    if md.file_type().is_symlink() {
+        return Err(SessionError::KeyFile(format!(
+            "{} is a symlink",
+            path.display()
+        )));
+    }
+    check_key_metadata(path, &md, owner_uid)
+}
+
 /// Reads and decodes a tunnel's private key.
 ///
-/// The file is opened with O_NOFOLLOW, so a symlink at the path is refused. Owner and
-/// mode are checked on the open file descriptor, and the key is decoded from the bytes
-/// read through that same descriptor. A path check followed by a separate open would
-/// let the owner swap the path for a symlink to another user's key in between.
+/// Owner and mode are checked on the open file descriptor, and the key is decoded from
+/// bytes read through that same descriptor, so the path cannot be swapped for another
+/// user's key after the check.
 pub fn read_key(path: &Path, owner_uid: u32) -> Result<russh::keys::PrivateKey, SessionError> {
     use std::io::Read;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-
-    // O_NOFOLLOW is 0o400000 on Linux for x86_64 and aarch64, the only targets we build.
-    const O_NOFOLLOW: i32 = 0o400000;
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(O_NOFOLLOW)
-        .open(path)
-        .map_err(|e| SessionError::KeyFile(format!("{}: {e}", path.display())))?;
-    let md = file
-        .metadata()
-        .map_err(|e| SessionError::KeyFile(format!("{}: {e}", path.display())))?;
-    if !md.is_file() {
-        return Err(SessionError::KeyFile(format!(
-            "{} is not a regular file",
-            path.display()
-        )));
-    }
-    if owner_uid != 0 && md.uid() != owner_uid {
-        return Err(SessionError::KeyFile(format!(
-            "{} is owned by uid {}, not by uid {owner_uid}; only the owner or root may use it",
-            path.display(),
-            md.uid()
-        )));
-    }
-    if md.permissions().mode() & 0o077 != 0 {
-        return Err(SessionError::KeyFile(format!(
-            "{} is readable by group or others; use chmod 600",
-            path.display()
-        )));
-    }
+    let file = open_user_file(path).map_err(|e| {
+        if owner_uid != 0 {
+            not_usable(path)
+        } else {
+            key_error(path, e)
+        }
+    })?;
+    let md = file.metadata().map_err(|e| key_error(path, e))?;
+    check_key_metadata(path, &md, owner_uid)?;
     let mut text = String::new();
-    file.read_to_string(&mut text)
-        .map_err(|e| SessionError::KeyFile(format!("{}: {e}", path.display())))?;
-    decode_secret_key(&text, None)
-        .map_err(|e| SessionError::KeyFile(format!("{}: {e}", path.display())))
+    file.take(MAX_KEY_BYTES)
+        .read_to_string(&mut text)
+        .map_err(|e| key_error(path, e))?;
+    decode_secret_key(&text, None).map_err(|e| key_error(path, e))
+}
+
+/// Keys learned under `accept-new` go to a file per user, so one user's first-use key is
+/// never trusted for another user's tunnels. Root learns into the shared file.
+fn learned_store(shared: &Path, owner_uid: u32) -> PathBuf {
+    if owner_uid == 0 {
+        shared.to_path_buf()
+    } else {
+        shared
+            .with_file_name("known_hosts.d")
+            .join(owner_uid.to_string())
+    }
+}
+
+/// A private copy of the tunnel owner's `~/.ssh/known_hosts`, removed on drop.
+struct OwnerStore(PathBuf);
+
+impl Drop for OwnerStore {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Copies the tunnel owner's `~/.ssh/known_hosts` (home from /etc/passwd) into `scratch_dir`.
+/// The file must be a regular file owned by the owner and at most 1 MiB, checked on the
+/// open descriptor. russh reads only the copy, so the owner cannot swap the file for a
+/// FIFO, a device, or another user's file. `DOCKSSH_OWNER_KNOWN_HOSTS=off` disables it.
+fn owner_store(owner_uid: u32, scratch_dir: &Path) -> Option<OwnerStore> {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    if std::env::var("DOCKSSH_OWNER_KNOWN_HOSTS").is_ok_and(|v| v == "off") {
+        return None;
+    }
+    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+    let home = home_for_uid(&passwd, owner_uid)?;
+    let file = open_user_file(&Path::new(&home).join(".ssh").join("known_hosts")).ok()?;
+    let md = file.metadata().ok()?;
+    if !md.is_file() || md.uid() != owner_uid || md.len() > MAX_KNOWN_HOSTS_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_KNOWN_HOSTS_BYTES)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let copy = scratch_dir.join(format!(".owner-known-hosts-{owner_uid}-{seq}"));
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&copy)
+        .ok()?;
+    let store = OwnerStore(copy);
+    out.write_all(&bytes).ok()?;
+    Some(store)
+}
+
+fn home_for_uid(passwd: &str, uid: u32) -> Option<String> {
+    passwd.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split(':').collect();
+        (fields.len() >= 6 && fields[2].parse::<u32>().ok() == Some(uid))
+            .then(|| fields[5].to_string())
+    })
 }
 
 /// Captures why the host key check failed, because russh reports only a
@@ -161,9 +238,11 @@ type RejectSlot = Arc<StdMutex<Option<String>>>;
 pub struct ClientHandler {
     target: Target,
     policy: HostKeyPolicy,
+    /// Root-managed trust store, shared by every tunnel.
     known_hosts: PathBuf,
-    /// Other trust stores that count as known, such as the tunnel owner's ~/.ssh/known_hosts.
-    extra_known_hosts: Vec<PathBuf>,
+    /// Where `accept-new` records keys for this tunnel's owner.
+    learned: PathBuf,
+    owner: Option<OwnerStore>,
     reject: RejectSlot,
 }
 
@@ -188,24 +267,28 @@ impl client::Handler for ClientHandler {
         let host = self.target.host.as_str();
         let port = self.target.port;
 
-        // Every trust store is checked. A key that changed in any of them is refused.
-        // A key found in any of them is trusted. That is the same trust `ssh` uses
-        // for the owner, so the owner does not have to pin the host twice.
+        // A key found in any store is trusted; a key that changed in any store is refused.
+        // The owner's own known_hosts counts, so a host the owner reaches with `ssh`
+        // needs no second pinning.
+        let mut stores: Vec<(&Path, String)> =
+            vec![(&self.known_hosts, self.known_hosts.display().to_string())];
+        if self.learned != self.known_hosts {
+            stores.push((&self.learned, self.learned.display().to_string()));
+        }
+        if let Some(owner) = &self.owner {
+            stores.push((&owner.0, "the owner's ~/.ssh/known_hosts".into()));
+        }
         let mut trusted = false;
-        let stores: Vec<&PathBuf> = std::iter::once(&self.known_hosts)
-            .chain(self.extra_known_hosts.iter())
-            .collect();
-        for store in stores {
-            match check_known_hosts_path(host, port, key, store) {
+        for (path, label) in &stores {
+            match check_known_hosts_path(host, port, key, path) {
                 Ok(true) => trusted = true,
                 Ok(false) => {}
                 Err(russh::keys::Error::KeyChanged { line }) => {
                     return self.refuse(format!(
-                        "host key for {host}:{port} changed (line {line} of {}); refusing to connect. Presented {fp}",
-                        store.display()
+                        "host key for {host}:{port} changed (line {line} of {label}); refusing to connect. Presented {fp}"
                     ));
                 }
-                // A store that does not exist or cannot be read simply does not vouch for the key.
+                // A store that does not exist or cannot be read does not vouch for the key.
                 Err(_) => {}
             }
         }
@@ -214,7 +297,11 @@ impl client::Handler for ClientHandler {
         }
         match self.policy {
             HostKeyPolicy::AcceptNew => {
-                if let Err(e) = learn_known_hosts_path(host, port, key, &self.known_hosts) {
+                if let Some(dir) = self.learned.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+                }
+                if let Err(e) = learn_known_hosts_path(host, port, key, &self.learned) {
                     return self.refuse(format!("cannot record new host key: {e}"));
                 }
                 tracing::warn!(host, port, fingerprint = %fp, "recorded new host key (accept-new)");
@@ -242,11 +329,13 @@ pub async fn connect(
     let key = read_key(&target.key_path, target.owner_uid)?;
 
     let reject: RejectSlot = Arc::new(StdMutex::new(None));
+    let scratch = settings.known_hosts.parent().unwrap_or(Path::new("/"));
     let handler = ClientHandler {
         target: target.clone(),
         policy,
         known_hosts: settings.known_hosts.clone(),
-        extra_known_hosts: owner_known_hosts(target.owner_uid).into_iter().collect(),
+        learned: learned_store(&settings.known_hosts, target.owner_uid),
+        owner: owner_store(target.owner_uid, scratch),
         reject: Arc::clone(&reject),
     };
     // A larger window keeps a high-latency link full: throughput is bounded by
@@ -307,13 +396,11 @@ pub struct SwarmInfo {
     pub local_node_state: String,
     /// Docker's `Swarm.ControlAvailable`: true only on manager nodes.
     pub control_available: bool,
-    /// Docker's `Swarm.NodeID`, empty when not in a swarm.
-    pub node_id: String,
     /// Docker's `ServerVersion`.
     pub server_version: String,
 }
 
-/// Result of one probe: how long the session took to open, and what the host reports.
+/// Result of one probe: the round trip for one `/info` request, and what the host reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Probe {
     pub rtt: Duration,
@@ -332,7 +419,8 @@ pub async fn docker_info(
         .await
         .map_err(|e| SessionError::Remote(format!("write /info: {e}")))?;
     let mut raw = Vec::new();
-    match timeout(limit, stream.read_to_end(&mut raw)).await {
+    let mut limited = stream.take(MAX_INFO_BYTES);
+    match timeout(limit, limited.read_to_end(&mut raw)).await {
         Err(_) => return Err(SessionError::Timeout("reading /info")),
         Ok(Err(e)) => return Err(SessionError::Remote(format!("read /info: {e}"))),
         Ok(Ok(_)) => {}
@@ -346,7 +434,6 @@ pub async fn docker_info(
             .unwrap_or("inactive")
             .to_string(),
         control_available: json["Swarm"]["ControlAvailable"].as_bool().unwrap_or(false),
-        node_id: json["Swarm"]["NodeID"].as_str().unwrap_or("").to_string(),
         server_version: json["ServerVersion"].as_str().unwrap_or("").to_string(),
     })
 }
@@ -388,7 +475,8 @@ fn dechunk(mut body: &[u8]) -> Result<Vec<u8>, String> {
         if size == 0 {
             return Ok(out);
         }
-        if body.len() < size + 2 {
+        let end = size.checked_add(2).ok_or("bad chunk size")?;
+        if body.len() < end {
             return Err("truncated chunk".into());
         }
         out.extend_from_slice(&body[..size]);
@@ -396,8 +484,7 @@ fn dechunk(mut body: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-/// Decides whether a target may join a tunnel, from its `/info` reply.
-/// Swarm workers cannot serve cluster-wide operations, so they are refused.
+/// The host's Swarm role, from its `/info` reply. Reported only; any role is accepted.
 pub fn swarm_role(info: &SwarmInfo) -> &'static str {
     match (info.local_node_state.as_str(), info.control_available) {
         ("active", true) => "manager",
@@ -479,7 +566,6 @@ mod tests {
         let info = |state: &str, control: bool| SwarmInfo {
             local_node_state: state.into(),
             control_available: control,
-            node_id: String::new(),
             server_version: String::new(),
         };
         assert_eq!(swarm_role(&info("active", true)), "manager");
@@ -487,21 +573,40 @@ mod tests {
         assert_eq!(swarm_role(&info("inactive", false)), "standalone");
         assert_eq!(swarm_role(&info("", false)), "standalone");
     }
-}
 
-#[cfg(test)]
-fn own_uid() -> u32 {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(std::env::temp_dir())
-        .map(|m| m.uid())
-        .unwrap_or(0)
-}
+    #[test]
+    fn a_fifo_at_the_key_path_is_refused_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("fifo");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        // Without O_NONBLOCK this open would wait forever for a writer.
+        assert!(
+            matches!(read_key(&fifo, 0), Err(SessionError::KeyFile(m)) if m.contains("regular file"))
+        );
+    }
 
-#[cfg(test)]
-mod owner_tests {
-    use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn huge_chunk_sizes_are_refused_not_overflowed() {
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nx";
+        assert!(http_body(raw).is_err());
+    }
 
-    use super::*;
+    #[test]
+    fn learned_keys_are_kept_per_user_except_for_root() {
+        let shared = Path::new("/var/lib/dockssh/known_hosts");
+        assert_eq!(learned_store(shared, 0), shared);
+        assert_eq!(
+            learned_store(shared, 1000),
+            Path::new("/var/lib/dockssh/known_hosts.d/1000")
+        );
+    }
+
+    fn own_uid() -> u32 {
+        std::fs::metadata(std::env::temp_dir())
+            .map(|m| m.uid())
+            .unwrap_or(0)
+    }
 
     #[test]
     fn a_key_owned_by_someone_else_is_refused_unless_the_caller_is_root() {
@@ -512,18 +617,11 @@ mod owner_tests {
 
         // The tunnel's owner is uid 4242, which does not own this file: refused.
         let err = check_key_file(&key, 4242).unwrap_err();
-        assert!(matches!(err, SessionError::KeyFile(m) if m.contains("only the owner or root")));
+        assert!(matches!(err, SessionError::KeyFile(m) if m.contains("owned by you")));
 
         // Owner 0 means the tunnel was created by root, which may use any key.
         assert!(check_key_file(&key, 0).is_ok());
     }
-}
-
-#[cfg(test)]
-mod read_key_tests {
-    use std::os::unix::fs::PermissionsExt;
-
-    use super::*;
 
     #[test]
     fn a_symlink_at_the_key_path_is_refused_when_read() {
@@ -544,35 +642,8 @@ mod read_key_tests {
         std::fs::write(&key, b"not a key").unwrap();
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
         let err = read_key(&key, 4242).unwrap_err();
-        assert!(matches!(err, SessionError::KeyFile(m) if m.contains("only the owner or root")));
+        assert!(matches!(err, SessionError::KeyFile(m) if m.contains("owned by you")));
     }
-}
-
-/// The tunnel owner's `~/.ssh/known_hosts`, found from /etc/passwd. Root maps to /root.
-/// Set `DOCKSSH_OWNER_KNOWN_HOSTS=off` to ignore owner trust stores.
-pub fn owner_known_hosts(owner_uid: u32) -> Option<PathBuf> {
-    if std::env::var("DOCKSSH_OWNER_KNOWN_HOSTS")
-        .map(|v| v == "off")
-        .unwrap_or(false)
-    {
-        return None;
-    }
-    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
-    let home = home_for_uid(&passwd, owner_uid)?;
-    Some(PathBuf::from(home).join(".ssh").join("known_hosts"))
-}
-
-fn home_for_uid(passwd: &str, uid: u32) -> Option<String> {
-    passwd.lines().find_map(|line| {
-        let fields: Vec<&str> = line.split(':').collect();
-        (fields.len() >= 6 && fields[2].parse::<u32>().ok() == Some(uid))
-            .then(|| fields[5].to_string())
-    })
-}
-
-#[cfg(test)]
-mod owner_store_tests {
-    use super::*;
 
     #[test]
     fn home_is_found_by_uid() {

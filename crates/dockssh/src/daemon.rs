@@ -12,7 +12,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use dockssh_core::{
-    protocol::{ErrorCode, Op, Request, Response, TunnelDetail, TunnelSummary, PROTOCOL_VERSION},
+    protocol::{ErrorCode, Op, Request, Response, TunnelSummary, PROTOCOL_VERSION},
     state::TunnelState,
     validate_record, TunnelRecord,
 };
@@ -21,8 +21,9 @@ use serde_json::json;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
-    sync::Mutex,
+    sync::{Mutex, Semaphore},
     task::JoinHandle,
+    time::timeout,
 };
 use tracing::{debug, info, warn};
 
@@ -35,6 +36,14 @@ use crate::{
 
 /// Longest request line accepted on `ctl.sock`.
 const MAX_REQUEST_BYTES: u64 = 64 * 1024;
+/// How long a client has to send its request line on `ctl.sock`.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// Control connections served at once. More are closed at once, so idle clients
+/// cannot use up the daemon's file descriptors.
+const MAX_CONTROL_CONNECTIONS: usize = 128;
+/// Tunnels one non-root user may own, and tunnels in total.
+const MAX_TUNNELS_PER_USER: usize = 256;
+const MAX_TUNNELS: usize = 4096;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -75,6 +84,10 @@ struct Inner {
 pub struct Daemon {
     cfg: Config,
     inner: Mutex<Inner>,
+    /// Bound before any tunnel is restored, so the daemon stays reachable even when
+    /// restoring runs out of resources. Taken by `serve`.
+    control: std::sync::Mutex<Option<UnixListener>>,
+    control_slots: Arc<Semaphore>,
 }
 
 type OpResult = Result<serde_json::Value, (ErrorCode, String)>;
@@ -171,12 +184,24 @@ impl Daemon {
         std::fs::set_permissions(&tunnels_dir, std::fs::Permissions::from_mode(0o755))
             .with_context(|| format!("setting mode on {}", tunnels_dir.display()))?;
 
+        let path = cfg.run_dir.join("ctl.sock");
+        prepare_socket_path(&path).map_err(|e| match e {
+            SocketError::Conflict(m) => anyhow::anyhow!("{m} (is another daemon running?)"),
+            SocketError::Io(e) => e.into(),
+        })?;
+        let control =
+            UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
+        // Open to every local user: the daemon's owner checks decide what each user may change.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666))?;
+
         let daemon = Arc::new(Daemon {
             cfg,
             inner: Mutex::new(Inner {
                 store,
                 tunnels: HashMap::new(),
             }),
+            control: std::sync::Mutex::new(Some(control)),
+            control_slots: Arc::new(Semaphore::new(MAX_CONTROL_CONNECTIONS)),
         });
 
         // Startup recovery: every stored tunnel comes back in Idle, or in
@@ -257,26 +282,37 @@ impl Daemon {
         use tokio::signal::unix::{signal, SignalKind};
 
         let path = self.cfg.run_dir.join("ctl.sock");
-        prepare_socket_path(&path).map_err(|e| match e {
-            SocketError::Conflict(m) => anyhow::anyhow!("{m} (is another daemon running?)"),
-            SocketError::Io(e) => e.into(),
-        })?;
-        let listener =
-            UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
-        // Open to every local user: the daemon's owner checks decide what each user may change.
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666))?;
+        let listener = self
+            .control
+            .lock()
+            .unwrap()
+            .take()
+            .context("serve called twice")?;
         notice!(version = env!("CARGO_PKG_VERSION"), pid = std::process::id(), uid = current_uid(), socket = %path.display(), "dockssh daemon started");
 
         let mut term = signal(SignalKind::terminate())?;
         loop {
             tokio::select! {
                 accepted = listener.accept() => {
-                    let (stream, _) = accepted?;
+                    let stream = match accepted {
+                        Ok((stream, _)) => stream,
+                        // For example out of file descriptors. Not fatal: wait and go on.
+                        Err(e) => {
+                            warn!(error = %e, "control accept failed");
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                            continue;
+                        }
+                    };
+                    // At the limit the connection is dropped, and the client sees it closed.
+                    let Ok(slot) = Arc::clone(&self.control_slots).try_acquire_owned() else {
+                        continue;
+                    };
                     let daemon = Arc::clone(&self);
                     tokio::spawn(async move {
                         if let Err(e) = daemon.handle_conn(stream).await {
                             warn!(error = %e, "control connection failed");
                         }
+                        drop(slot);
                     });
                 }
                 _ = term.recv() => {
@@ -326,7 +362,11 @@ impl Daemon {
 
         let (read_half, mut write_half) = stream.into_split();
         let mut lines = BufReader::new(read_half.take(MAX_REQUEST_BYTES)).lines();
-        let response = match lines.next_line().await? {
+        let line = match timeout(REQUEST_TIMEOUT, lines.next_line()).await {
+            Ok(line) => line?,
+            Err(_) => return Ok(()),
+        };
+        let response = match line {
             None => return Ok(()),
             Some(line) => match serde_json::from_str::<Request>(&line) {
                 Err(e) => Response::err(ErrorCode::InvalidInput, format!("bad request: {e}")),
@@ -418,6 +458,18 @@ impl Daemon {
                 format!("tunnel {} already exists", record.name),
             ));
         }
+        let owned = inner
+            .tunnels
+            .values()
+            .filter(|t| t.shared.record.owner_uid == caller_uid)
+            .count();
+        if inner.tunnels.len() >= MAX_TUNNELS || (caller_uid != 0 && owned >= MAX_TUNNELS_PER_USER)
+        {
+            return Err(fail(
+                ErrorCode::Busy,
+                format!("tunnel limit reached ({MAX_TUNNELS_PER_USER} per user, {MAX_TUNNELS} in total)"),
+            ));
+        }
 
         let now = now_secs();
         record.created_at = now;
@@ -447,7 +499,7 @@ impl Daemon {
         shared.set_swarm_roles(&roles);
         let accept = tunnel::spawn_accept_loop(listener, Arc::clone(&shared));
         let supervisor = tunnel::spawn_supervisor(Arc::clone(&shared));
-        let detail = detail_of(&shared, &socket_path);
+        let detail = shared.detail(&socket_path);
         notice!(tunnel = %record.name, owner_uid = record.owner_uid, hosts = record.target_hosts.len(), "tunnel created");
         inner.tunnels.insert(
             record.name.clone(),
@@ -472,8 +524,8 @@ impl Daemon {
         Ok(())
     }
 
-    /// Reaches each target once and reads `/info`. An unreachable target is only
-    /// logged, as long as at least one target is usable.
+    /// Reaches each target once and reads `/info`, then disconnects. An unreachable
+    /// target is only logged, as long as at least one target is usable.
     async fn verify_targets(
         &self,
         record: &TunnelRecord,
@@ -574,7 +626,7 @@ impl Daemon {
             .tunnels
             .get(name)
             .ok_or_else(|| fail(ErrorCode::NotFound, format!("no tunnel named {name}")))?;
-        to_value(detail_of(&t.shared, &t.socket_path))
+        to_value(t.shared.detail(&t.socket_path))
     }
 
     async fn shared_of(&self, name: &str) -> Result<(Arc<Shared>, PathBuf), (ErrorCode, String)> {
@@ -603,7 +655,7 @@ impl Daemon {
                     shared.record_active_role(session::swarm_role(&info));
                 }
                 info!(tunnel = %name, "active");
-                to_value(detail_of(&shared, &socket_path))
+                to_value(shared.detail(&socket_path))
             }
             Err(msg) => Err(fail(ErrorCode::TunnelFailed, msg)),
         }
@@ -616,7 +668,7 @@ impl Daemon {
             .sleep()
             .await
             .map_err(|m| fail(ErrorCode::Conflict, m))?;
-        to_value(detail_of(&shared, &socket_path))
+        to_value(shared.detail(&socket_path))
     }
 
     async fn prune(&self, dry_run: bool, caller_uid: u32) -> OpResult {
@@ -749,10 +801,9 @@ impl Daemon {
         let _ = writeln!(out, "# HELP dockssh_tunnel_active_streams Streams in flight per tunnel.\n# TYPE dockssh_tunnel_active_streams gauge");
         let _ = writeln!(out, "# HELP dockssh_tunnel_reconnects_total Sessions re-established per tunnel.\n# TYPE dockssh_tunnel_reconnects_total counter");
         let _ = writeln!(out, "# HELP dockssh_tunnel_failovers_total Active host changed after a failure.\n# TYPE dockssh_tunnel_failovers_total counter");
-        let _ = writeln!(out, "# HELP dockssh_tunnel_switches_total Active host changed for speed.\n# TYPE dockssh_tunnel_switches_total counter");
         for (name, t) in &inner.tunnels {
             let name = label(name);
-            let (reconnects, failovers, switches) = t.shared.counters();
+            let (reconnects, failovers) = t.shared.counters();
             let _ = writeln!(
                 out,
                 "dockssh_tunnel_active_streams{{tunnel=\"{name}\"}} {}",
@@ -765,10 +816,6 @@ impl Daemon {
             let _ = writeln!(
                 out,
                 "dockssh_tunnel_failovers_total{{tunnel=\"{name}\"}} {failovers}"
-            );
-            let _ = writeln!(
-                out,
-                "dockssh_tunnel_switches_total{{tunnel=\"{name}\"}} {switches}"
             );
         }
         to_value(out)
@@ -841,10 +888,6 @@ fn summary_of(t: &Tunnel) -> TunnelSummary {
         hosts: t.shared.record.target_hosts.len(),
         active_streams: t.shared.active_streams(),
     }
-}
-
-fn detail_of(shared: &Shared, socket_path: &Path) -> TunnelDetail {
-    shared.detail(socket_path)
 }
 
 fn to_value(v: impl serde::Serialize) -> OpResult {

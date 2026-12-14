@@ -229,6 +229,11 @@ fn create(run_dir: &Path, args: CreateArgs) -> ExitCode {
 }
 
 fn destroy(run_dir: &Path, name: &str, force: bool) -> ExitCode {
+    // The name is passed to `docker context`, so it must be a valid tunnel name first.
+    if let Err(e) = dockssh_core::validate_name(name) {
+        eprintln!("error: {e}");
+        return ExitCode::from(EXIT_INVALID);
+    }
     let uri = format!(
         "unix://{}",
         run_dir
@@ -316,8 +321,8 @@ fn inspect(run_dir: &Path, name: &str, json: bool) -> ExitCode {
         d.active_host.as_deref().unwrap_or("none")
     );
     println!(
-        "reconnects: {}  failovers: {}  switches: {}",
-        d.reconnects, d.failovers, d.switches
+        "reconnects:      {}  failovers: {}",
+        d.reconnects, d.failovers
     );
     for h in &d.hosts {
         let rtt = h
@@ -334,9 +339,6 @@ fn inspect(run_dir: &Path, name: &str, json: bool) -> ExitCode {
         if let Some(e) = &h.last_error {
             println!("                 last error: {e}");
         }
-    }
-    for w in &d.warnings {
-        println!("warning:         {w}");
     }
     println!("host key policy: {:?}", d.record.host_key_policy);
     for t in &d.record.target_hosts {
@@ -423,7 +425,7 @@ fn state_label(s: dockssh_core::TunnelState) -> &'static str {
 }
 
 #[cfg(test)]
-mod default_key_tests {
+mod tests {
     use super::*;
 
     #[test]

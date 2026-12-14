@@ -22,5 +22,4 @@ Compose, Swarm managers, CI runners) and want one secure, low-overhead path to e
 
 - Source and releases: https://github.com/walker95/dockssh
 - Quick start in the repository: [QUICKSTART.md](https://github.com/walker95/dockssh/blob/main/QUICKSTART.md)
-- Roadmap and design notes: [PROJECT.md](https://github.com/walker95/dockssh/blob/main/PROJECT.md)
 - License: MIT

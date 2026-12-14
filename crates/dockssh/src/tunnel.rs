@@ -1,6 +1,5 @@
-//! Per-tunnel runtime: candidate hosts, the single active SSH session, probes
-//! and switching, reconnect with backoff, the idle timer, and one relay task
-//! per client connection.
+//! Per-tunnel runtime: the hosts, the single SSH session, the active-host probe and
+//! failover, reconnect with backoff, the idle timer, and one relay task per client.
 
 use std::{
     path::Path,
@@ -13,7 +12,7 @@ use std::{
 
 use dockssh_core::{
     protocol::{HostStatus, TunnelDetail},
-    selection::{backoff_delay, hysteresis_step, may_start_stream, pick_candidate, Streak},
+    selection::{backoff_delay, may_start_stream, pick_candidate},
     transition, Event, TunnelRecord, TunnelState,
 };
 use russh::Disconnect;
@@ -26,13 +25,13 @@ use tokio::{
 };
 use tracing::{debug, info, trace, warn};
 
-/// Monotonic id for each client connection, so one stream can be followed through the log.
-static STREAM_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
 use crate::log::notice;
 use crate::session::{self, Session, Settings, Target};
 
-/// Timing knobs for multi-host behaviour. Defaults follow the roadmap.
+/// Monotonic id for each client connection, so one stream can be followed through the log.
+static STREAM_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Timing knobs for sessions, probes, and backoff.
 #[derive(Debug, Clone)]
 pub struct Knobs {
     pub probe_interval: Duration,
@@ -64,7 +63,6 @@ struct HostState {
     rtt: Option<Duration>,
     unhealthy_until: Option<Instant>,
     server_version: Option<String>,
-    node_id: Option<String>,
     swarm_role: Option<String>,
     last_error: Option<String>,
     /// Consecutive failed probes. The host is marked unhealthy only after several.
@@ -86,11 +84,8 @@ struct Inner {
     hosts: Vec<HostState>,
     active: Option<usize>,
     last_error: Option<String>,
-    streak: Option<Streak>,
     reconnects: u64,
     failovers: u64,
-    switches: u64,
-    warnings: Vec<String>,
     /// Bumped whenever the idle timer must be cancelled or re-armed.
     idle_gen: u64,
 }
@@ -159,7 +154,6 @@ impl Shared {
                     rtt: None,
                     unhealthy_until: None,
                     server_version: None,
-                    node_id: None,
                     swarm_role: None,
                     last_error: None,
                     probe_failures: 0,
@@ -176,11 +170,8 @@ impl Shared {
                 hosts,
                 active: None,
                 last_error: None,
-                streak: None,
                 reconnects: 0,
                 failovers: 0,
-                switches: 0,
-                warnings: Vec::new(),
                 idle_gen: 0,
             }),
             session: Mutex::new(None),
@@ -209,10 +200,10 @@ impl Shared {
             && retry_due(*self.failed_at.lock().unwrap(), Instant::now(), cooldown)
     }
 
-    /// Per-tunnel counters: (reconnects, failovers, switches).
-    pub fn counters(&self) -> (u64, u64, u64) {
+    /// Per-tunnel counters: (reconnects, failovers).
+    pub fn counters(&self) -> (u64, u64) {
         let inner = self.inner.lock().unwrap();
-        (inner.reconnects, inner.failovers, inner.switches)
+        (inner.reconnects, inner.failovers)
     }
 
     pub fn active_streams(&self) -> u32 {
@@ -230,7 +221,6 @@ impl Shared {
                 rtt_ms: h.rtt.map(|d| d.as_millis() as u64),
                 healthy: h.healthy_at(Instant::now()),
                 server_version: h.server_version.clone(),
-                node_id: h.node_id.clone(),
                 swarm_role: h.swarm_role.clone(),
                 last_error: h.last_error.clone(),
             })
@@ -245,8 +235,6 @@ impl Shared {
             hosts,
             reconnects: inner.reconnects,
             failovers: inner.failovers,
-            switches: inner.switches,
-            warnings: inner.warnings.clone(),
         }
     }
 
@@ -269,9 +257,6 @@ impl Shared {
         order
     }
 
-    /// Returns a live session, opening one if needed. Walks the hosts fastest
-    /// first. A failed round sleeps with backoff and tries again. After
-    /// `max_rounds` failed rounds the tunnel is `Failed`.
     /// The active session, if one is open and not closed. Returns `None` without
     /// waiting when a connect is in progress.
     fn live_session(&self) -> Option<Arc<Session>> {
@@ -281,6 +266,10 @@ impl Shared {
         }
     }
 
+    /// Returns the live session, or opens one when there is none or it has closed.
+    /// This is the only place a tunnel opens a new session, apart from failover.
+    /// Hosts are tried fastest first. A failed round backs off and tries again, and
+    /// after `max_rounds` failed rounds the tunnel is `Failed`.
     pub async fn ensure_session(self: &Arc<Self>) -> Result<Arc<Session>, String> {
         let mut guard = self.session.lock().await;
         if let Some(s) = guard.as_ref() {
@@ -418,23 +407,25 @@ impl Shared {
         apply(&mut inner, Event::Sleep)
     }
 
-    /// Runs one probe cycle: measure every host, update warnings, then apply
-    /// the hysteresis rule to the active host.
-    /// Probes the active host over its open session. Nothing else is probed: a probe
-    /// on any other host would need a new SSH login. Idle and failed tunnels have no
-    /// session, so they make no connections at all.
+    /// Probes the active host over its open session. No other host is probed: that
+    /// would need a new SSH login. Idle and failed tunnels have no session, so they
+    /// make no connections at all. After `PROBE_FAILURES_BEFORE_UNHEALTHY` failed
+    /// probes in a row, the tunnel fails over to the fastest healthy host, if any.
     pub async fn probe_cycle(self: &Arc<Self>) {
-        let Some((idx, remote)) = ({
-            let inner = self.inner.lock().unwrap();
-            inner.active.map(|i| (i, self.record.remote_sock.clone()))
-        }) else {
+        let Some(idx) = self.inner.lock().unwrap().active else {
             return;
         };
         let Some(sess) = self.live_session() else {
             return;
         };
-        let result = live_probe(&sess, &remote, self.settings.channel_timeout).await;
-        {
+        let result = live_probe(
+            &sess,
+            &self.record.remote_sock,
+            self.settings.channel_timeout,
+        )
+        .await;
+
+        let failover_to = {
             let mut inner = self.inner.lock().unwrap();
             let host = &mut inner.hosts[idx];
             match result {
@@ -446,107 +437,53 @@ impl Shared {
                     host.last_error = None;
                     host.swarm_role = Some(session::swarm_role(&p.info).to_string());
                     host.server_version = Some(p.info.server_version).filter(|v| !v.is_empty());
-                    host.node_id = Some(p.info.node_id).filter(|v| !v.is_empty());
+                    None
                 }
                 Err(e) => {
                     crate::metrics::inc(&crate::metrics::PROBES_FAILED);
                     host.probe_failures += 1;
                     host.last_error = Some(e.to_string());
-                    if host.probe_failures >= PROBE_FAILURES_BEFORE_UNHEALTHY {
+                    if host.probe_failures < PROBE_FAILURES_BEFORE_UNHEALTHY {
+                        None
+                    } else {
                         host.rtt = None;
                         host.unhealthy_until = Some(Instant::now() + self.knobs.unhealthy_cooldown);
+                        let now = Instant::now();
+                        let view: Vec<(Option<Duration>, bool)> = inner
+                            .hosts
+                            .iter()
+                            .map(|h| (h.rtt, h.healthy_at(now)))
+                            .collect();
+                        pick_candidate(&view).filter(|&to| to != idx)
                     }
                 }
             }
-        }
-
-        let warnings = {
-            let inner = self.inner.lock().unwrap();
-            let mut w = Vec::new();
-            let mut versions: Vec<&str> = inner
-                .hosts
-                .iter()
-                .filter_map(|h| h.server_version.as_deref())
-                .collect();
-            versions.sort_unstable();
-            versions.dedup();
-            if versions.len() > 1 {
-                w.push(format!(
-                    "hosts report different Docker versions: {}",
-                    versions.join(", ")
-                ));
-            }
-            let mut ids: Vec<&str> = inner
-                .hosts
-                .iter()
-                .filter_map(|h| h.node_id.as_deref())
-                .collect();
-            let before = ids.len();
-            ids.sort_unstable();
-            ids.dedup();
-            if ids.len() < before {
-                w.push(
-                    "two targets report the same Swarm node ID; one host may be listed twice"
-                        .into(),
-                );
-            }
-            w
         };
-        self.inner.lock().unwrap().warnings = warnings;
-
-        // Hysteresis applies whenever a session is open.
-        let (decision_input, active) = {
-            let inner = self.inner.lock().unwrap();
-            if !matches!(inner.state, TunnelState::Active | TunnelState::Draining) {
-                return;
-            }
-            let Some(active) = inner.active else { return };
-            let now = Instant::now();
-            let view: Vec<(Option<Duration>, bool)> = inner
-                .hosts
-                .iter()
-                .map(|h| (h.rtt, h.healthy_at(now)))
-                .collect();
-            let active_rtt = if view[active].1 { view[active].0 } else { None };
-            // A healthy session is never replaced. A second connection is opened only
-            // after the active host fails, so a faster standby host is not switched to.
-            let candidate = if active_rtt.is_none() {
-                pick_candidate(&view).map(|i| (i, view[i].0.unwrap_or_default()))
-            } else {
-                None
-            };
-            ((candidate, active_rtt, inner.streak), active)
-        };
-        let (candidate, active_rtt, prev) = decision_input;
-        let decision = hysteresis_step(prev, active, active_rtt, candidate);
-        self.inner.lock().unwrap().streak = decision.streak;
-        if let Some(to) = decision.switch_to {
-            self.switch_to(to, active_rtt.is_none()).await;
+        if let Some(to) = failover_to {
+            self.fail_over(to).await;
         }
     }
 
-    /// Moves the session to another host. The old session stays up for any
-    /// stream still using it, and is dropped once those finish.
-    async fn switch_to(self: &Arc<Self>, to: usize, failure: bool) {
+    /// Moves the session to another host after the active one failed. The old
+    /// session stays up for any stream still using it, and is dropped once those finish.
+    async fn fail_over(self: &Arc<Self>, to: usize) {
         let (target, policy) = {
             let inner = self.inner.lock().unwrap();
             (inner.hosts[to].target.clone(), self.record.host_key_policy)
         };
+        let started = Instant::now();
         match session::connect(&target, policy, &self.settings).await {
             Ok(s) => {
                 crate::metrics::inc(&crate::metrics::SSH_CONNECTS_FAILOVER);
                 *self.session.lock().await = Some(Arc::new(s));
                 let mut inner = self.inner.lock().unwrap();
                 inner.active = Some(to);
-                if failure {
-                    inner.failovers += 1;
-                } else {
-                    inner.switches += 1;
-                }
-                info!(tunnel = %self.record.name, target = %target, failure, "active host changed");
+                inner.failovers += 1;
+                inner.hosts[to].rtt = Some(started.elapsed());
+                notice!(tunnel = %self.record.name, target = %target, "failed over to another host");
             }
             Err(e) => {
-                warn!(tunnel = %self.record.name, target = %target, error = %e, "switch target not usable");
+                warn!(tunnel = %self.record.name, target = %target, error = %e, "failover target not usable");
                 let mut inner = self.inner.lock().unwrap();
                 inner.hosts[to].unhealthy_until =
                     Some(Instant::now() + self.knobs.unhealthy_cooldown);
@@ -798,6 +735,21 @@ async fn serve_client(shared: Arc<Shared>, mut local: UnixStream) {
     shared.stream_closed();
 }
 
+/// Reads `/info` through an open session. The RTT is the time for one stream
+/// open and reply, with no new SSH handshake.
+async fn live_probe(
+    sess: &Session,
+    remote: &str,
+    limit: Duration,
+) -> Result<session::Probe, session::SessionError> {
+    let started = Instant::now();
+    let info = session::docker_info(sess, remote, limit).await?;
+    Ok(session::Probe {
+        rtt: started.elapsed(),
+        info,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use dockssh_core::{HostKeyPolicy, TargetHost};
@@ -930,6 +882,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn failed_tunnel_retries_only_after_the_cooldown() {
+        let failed = Instant::now();
+        let cooldown = Duration::from_secs(60);
+        assert!(!retry_due(
+            Some(failed),
+            failed + Duration::from_secs(59),
+            cooldown
+        ));
+        assert!(retry_due(
+            Some(failed),
+            failed + Duration::from_secs(60),
+            cooldown
+        ));
+        assert!(
+            retry_due(None, failed, cooldown),
+            "no recorded failure means retry is allowed"
+        );
+    }
+
     proptest! {
         /// Bytes survive a relay through random chunk sizes in both directions,
         /// including a half-close from the client side.
@@ -973,44 +945,4 @@ mod tests {
             });
         }
     }
-}
-
-#[cfg(test)]
-mod retry_tests {
-    use super::*;
-
-    #[test]
-    fn failed_tunnel_retries_only_after_the_cooldown() {
-        let failed = Instant::now();
-        let cooldown = Duration::from_secs(60);
-        assert!(!retry_due(
-            Some(failed),
-            failed + Duration::from_secs(59),
-            cooldown
-        ));
-        assert!(retry_due(
-            Some(failed),
-            failed + Duration::from_secs(60),
-            cooldown
-        ));
-        assert!(
-            retry_due(None, failed, cooldown),
-            "no recorded failure means retry is allowed"
-        );
-    }
-}
-
-/// Reads `/info` through an open session. The RTT is the time for one stream
-/// open and reply, with no new SSH handshake.
-async fn live_probe(
-    sess: &Session,
-    remote: &str,
-    limit: Duration,
-) -> Result<session::Probe, session::SessionError> {
-    let started = Instant::now();
-    let info = session::docker_info(sess, remote, limit).await?;
-    Ok(session::Probe {
-        rtt: started.elapsed(),
-        info,
-    })
 }

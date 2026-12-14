@@ -31,6 +31,8 @@ pub enum ValidationError {
         "remote socket path must be absolute, contain no '..' segment, and be at most 256 bytes"
     )]
     BadRemoteSock,
+    #[error("{0} must not contain control characters, and host and user must not contain spaces or start with '-'")]
+    BadText(&'static str),
     #[error("idle_ttl_secs must be 10..=86400, got {0}")]
     BadIdleTtl(u64),
     #[error("max_streams must be 1..=1024, got {0}")]
@@ -68,6 +70,12 @@ fn validate_remote_sock(path: &str) -> Result<(), ValidationError> {
     }
 }
 
+/// Host and user names reach logs and the SSH layer: no control characters, no
+/// whitespace, and no leading '-'.
+fn plain_word(s: &str) -> bool {
+    !s.starts_with('-') && !s.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
 /// Validates everything that can be checked without touching the filesystem
 /// or the network. Key file permissions and reachability are checked later.
 pub fn validate_record(r: &TunnelRecord) -> Result<(), ValidationError> {
@@ -88,8 +96,17 @@ pub fn validate_record(r: &TunnelRecord) -> Result<(), ValidationError> {
         if t.user.trim().is_empty() {
             return Err(ValidationError::EmptyUser);
         }
+        if !plain_word(&t.host) {
+            return Err(ValidationError::BadText("host"));
+        }
+        if !plain_word(&t.user) {
+            return Err(ValidationError::BadText("user"));
+        }
         if !t.key_path.starts_with('/') {
             return Err(ValidationError::KeyPathNotAbsolute);
+        }
+        if t.key_path.chars().any(char::is_control) {
+            return Err(ValidationError::BadText("key path"));
         }
         if !seen.insert((t.host.clone(), t.port)) {
             return Err(ValidationError::DuplicateHost(t.host.clone(), t.port));
@@ -182,6 +199,35 @@ mod tests {
         assert_eq!(
             validate_record(&r),
             Err(ValidationError::DuplicateHost("10.0.0.1".into(), 22))
+        );
+    }
+
+    #[test]
+    fn host_user_and_key_path_reject_control_characters() {
+        for (host, user, key) in [
+            ("evil\nhost", "root", "/k"),
+            ("-oProxyCommand=x", "root", "/k"),
+            ("host name", "root", "/k"),
+            ("host", "ro ot", "/k"),
+            ("host", "root", "/k\nfake log line"),
+        ] {
+            let mut r = record();
+            r.target_hosts = vec![TargetHost {
+                host: host.into(),
+                port: 22,
+                user: user.into(),
+                key_path: key.into(),
+            }];
+            assert!(
+                matches!(validate_record(&r), Err(ValidationError::BadText(_))),
+                "{host:?} {user:?} {key:?}"
+            );
+        }
+        let mut ok = record();
+        ok.target_hosts[0].key_path = "/home/a/my keys/id".into();
+        assert!(
+            validate_record(&ok).is_ok(),
+            "spaces are fine in a key path"
         );
     }
 

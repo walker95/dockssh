@@ -5,6 +5,7 @@ dist/
 # Local work and runtime files
 *.redb
 *.log
+*.swp
 .DS_Store
 
 # Keys and secrets must never be committed

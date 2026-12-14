@@ -48,7 +48,7 @@ if [ "$ACTION" = install ]; then
   install -m 0644 "$HERE/dockssh.service" "$UNIT"
 
   if [ ! -e /etc/dockssh/dockssh.env ]; then
-    install -m 0640 -o root -g dockssh "$HERE/dockssh.env.example" /etc/dockssh/dockssh.env
+    install -m 0640 -o root -g root "$HERE/dockssh.env.example" /etc/dockssh/dockssh.env
   fi
 
   install -d /usr/share/bash-completion/completions /usr/share/zsh/site-functions \

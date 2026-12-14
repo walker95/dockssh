@@ -13,10 +13,11 @@ The daemon is not running.
 
 Fix the file mode: `chmod 600 /path/to/key`. The key check runs at create and at every connect.
 
-## `ssh key: ... is owned by uid N, not by uid M; only the owner or root may use it` (exit 2)
+## `ssh key: ... does not exist, or is not a regular file owned by you` (exit 2)
 
-You are using a key that belongs to someone else. Use your own key, or run the command as
-root. The check exists so that one user cannot use another user's key.
+The path is wrong, or the key belongs to someone else. Use your own key, or run the command
+as root. The message is the same in every case on purpose, so that one user cannot use the
+daemon to learn about another user's files.
 
 ## `host key: unknown host key SHA256:... for HOST:PORT`
 
@@ -34,7 +35,8 @@ With the default `accept-new`, a new key is recorded automatically. Use `--host-
 
 The remote host now presents a different key. This can mean a reinstall, or a
 man-in-the-middle attack. Do not just accept it. Check with the host's owner first. Only
-after that, remove the old line from `/var/lib/dockssh/known_hosts`.
+after that, remove the old line from the file the message names: `/var/lib/dockssh/known_hosts`,
+`/var/lib/dockssh/known_hosts.d/<uid>`, or your own `~/.ssh/known_hosts`.
 
 ## `no ssh session: ...`, or `timed out: tcp connect and ssh handshake`
 

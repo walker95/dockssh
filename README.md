@@ -5,16 +5,10 @@ Multiplex Docker API access to remote hosts over one SSH session.
 `dockssh` gives local Docker clients a Unix socket per tunnel. Every Docker
 request (API calls, `exec`, `logs -f`, `build`) is carried over one shared SSH
 session to the remote `docker.sock`. A tunnel can list several hosts, such as
-all Swarm managers; the daemon keeps one active session to the lowest-latency
-healthy host.
+all Swarm managers. It keeps one SSH session, and opens a new one only when that
+session fails, moving to another healthy host if needed.
 
 One binary: `dockssh` is the CLI, and `dockssh --server` runs the daemon.
-
-## Status
-
-Planning and early implementation. See [PROJECT.md](PROJECT.md) for the roadmap.
-Phases 0 through 4 are implemented and tested on a Linux node. Phase 5 (packaging,
-hardening, release) is in progress.
 
 ## Requirements
 
@@ -31,32 +25,32 @@ See [QUICKSTART.md](QUICKSTART.md) for download, verification, install, and firs
 
 ```sh
 # One tunnel to a single host, exposed as a Docker context named "ci"
-sudo dockssh create ci --host 10.0.0.5 --key /etc/dockssh/id_ed25519 --context
+dockssh create ci --host 10.0.0.5 --context
 docker --context ci ps
 
-# A Swarm: one tunnel over all managers. The session goes to the fastest healthy one.
-sudo dockssh create swarm --host 10.0.1.1 --host 10.0.1.2 --host 10.0.1.3 \
-  --key /etc/dockssh/id_ed25519 --context
+# A Swarm: one tunnel over all managers. If the active one fails, it moves to another.
+dockssh create swarm --host 10.0.1.1 --host 10.0.1.2 --host 10.0.1.3 --context
 dockssh inspect swarm
 
-# CI: use the socket URI directly, without a Docker context
-export DOCKER_HOST=$(dockssh create job-42 --host 10.0.0.5 --key /etc/dockssh/id_ed25519 --print-uri)
+# CI: use the socket URI directly, with a specific key
+export DOCKER_HOST=$(dockssh create job-42 --host 10.0.0.5 --key ~/.ssh/deploy_key --print-uri)
 docker build .
 dockssh destroy job-42   # refuses only while streams are in flight; --force overrides
 ```
 
-Keys: without `--key`, dockssh uses `~/.ssh/id_ed25519` of the user running it. The daemon reads the key file you give with `--key`. Keep keys outside `/tmp` and `/var/tmp`, because the service has a private `/tmp` (`PrivateTmp=yes`). The file must be owned by
-you, or you must be root, and it must not be readable by group or others. Any user's
-key works this way. Nothing needs copying.
+Keys: without `--key`, dockssh uses `~/.ssh/id_ed25519` of the user running it. The
+daemon reads the key where it is, so nothing is copied. The file must be owned by you
+(root may use any key) and must not be readable by group or others. Keep keys outside
+`/tmp` and `/var/tmp`, because the service has a private `/tmp`.
 
 Logging: `--log-level` (or `DOCKSSH_LOG`) takes `error`, `warn`, `notice`, `info`
 (default), `debug`, or `trace`. `notice` shows lifecycle changes and refusals only.
 `debug` adds state transitions, SSH connect timings, and each request's method and
 path. `trace` adds more detail on the stream path.
 
-Create the key with `ssh-keygen -t ed25519`, then add its public key to the
-remote user's `authorized_keys` and record the host key (or use
-`--host-key-policy accept-new` on first use).
+Host keys: a host already in your `~/.ssh/known_hosts` is trusted. A new host's key is
+recorded on first use (`accept-new`, the default). A key that changes is always refused.
+Pass `--host-key-policy strict` to refuse unknown keys.
 
 ## Security model
 
@@ -69,14 +63,14 @@ SSH user in the `docker` group, with `authorized_keys` options
 ```sh
 cargo build -p dockssh
 ./target/debug/dockssh --server --run-dir /tmp/dockssh/run --state-dir /tmp/dockssh/state &
-./target/debug/dockssh --run-dir /tmp/dockssh/run create ci --host 10.0.0.5 --key /etc/dockssh/id_ed25519
+./target/debug/dockssh --run-dir /tmp/dockssh/run create ci --host 10.0.0.5
 ./target/debug/dockssh --run-dir /tmp/dockssh/run list
 ```
 
 Shell completion: `dockssh completions bash|zsh|fish`.
 
-Release tarball: `scripts/build-release.sh` (run on the Linux build node; needs the
-`x86_64-unknown-linux-musl` target and `musl-gcc`).
+Release tarball: `scripts/build-release.sh`, on Linux (needs `musl-gcc`) or macOS (needs
+`zig` and `cargo-zigbuild`). Both need the `x86_64-unknown-linux-musl` Rust target.
 
 ## License
 

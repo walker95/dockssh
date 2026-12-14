@@ -13,8 +13,8 @@ No. The first Docker request opens the session. `wake` is for recovery, and for
 opening the session ahead of time.
 
 **Does it work with several hosts?**
-Yes. One tunnel can list several hosts. The session goes to the fastest healthy host, and
-moves to another host if the active one fails.
+Yes. One tunnel can list several hosts. It keeps one session, and moves to another healthy
+host only if the active one fails.
 
 **Is my key copied anywhere?**
 No. Dockssh reads the key file where it is, each time it connects. It does not store the
@@ -33,12 +33,6 @@ No. The daemon listens on local Unix sockets only.
 **Can many `docker` commands run at once?**
 Yes. They share one SSH connection to the host, each in its own channel. See
 [Concepts](Concepts).
-
-**Is it production ready?**
-Not yet. It is tested on a Linux build node and on a live host, but it has not been
-load-tested at large scale, and has not been installed on other distributions. See the
-roadmap in [PROJECT.md](https://github.com/walker95/dockssh/blob/main/PROJECT.md) for what
-is still open.
 
 **How do I report a bug or a vulnerability?**
 Bugs: open an issue on the repository. Vulnerabilities: use the private vulnerability

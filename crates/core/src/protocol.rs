@@ -18,7 +18,7 @@ pub struct Request {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
-    /// `verify` asks the daemon to reach each target and run the Swarm check
+    /// `verify` asks the daemon to reach each target and read `/info`
     /// before the tunnel is stored.
     Create {
         record: TunnelRecord,
@@ -114,12 +114,6 @@ pub struct TunnelDetail {
     /// Active host changed because the previous one failed.
     #[serde(default)]
     pub failovers: u64,
-    /// Active host changed because another host was consistently faster.
-    #[serde(default)]
-    pub switches: u64,
-    /// Conditions an operator should look at, such as hosts reporting different Docker versions.
-    #[serde(default)]
-    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,7 +122,6 @@ pub struct HostStatus {
     pub rtt_ms: Option<u64>,
     pub healthy: bool,
     pub server_version: Option<String>,
-    pub node_id: Option<String>,
     pub last_error: Option<String>,
     /// `standalone`, `manager`, or `worker`, from the host's last `/info`.
     #[serde(default)]

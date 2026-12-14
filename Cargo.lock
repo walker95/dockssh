@@ -612,13 +612,14 @@ dependencies = [
 
 [[package]]
 name = "dockssh"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "assert_cmd",
  "clap",
  "clap_complete",
  "dockssh-core",
+ "libc",
  "predicates",
  "proptest",
  "redb",
@@ -634,7 +635,7 @@ dependencies = [
 
 [[package]]
 name = "dockssh-core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "proptest",
  "serde",

@@ -15,7 +15,7 @@ its environment variable, and a flag given on the command line wins.
 | (none) | `DOCKSSH_OWNER_KNOWN_HOSTS` | on | Set to `off` to ignore the tunnel owner's `~/.ssh/known_hosts`. |
 | `--connect-timeout SECS` | `DOCKSSH_CONNECT_TIMEOUT` | `10` | TCP connect plus SSH handshake. |
 | `--channel-timeout SECS` | `DOCKSSH_CHANNEL_TIMEOUT` | `10` | Opening one channel to the remote socket. |
-| `--probe-interval SECS` | `DOCKSSH_PROBE_INTERVAL` | `60` | How often hosts are measured. |
+| `--probe-interval SECS` | `DOCKSSH_PROBE_INTERVAL` | `60` | How often the active host is probed, over its open session. |
 | `--unhealthy-cooldown SECS` | `DOCKSSH_UNHEALTHY_COOLDOWN` | `60` | How long a failed host stays out of rotation. |
 | `--max-rounds N` | `DOCKSSH_MAX_ROUNDS` | `10` | Failed connect rounds before a tunnel is `failed`. |
 | `--backoff-base-ms MS` | `DOCKSSH_BACKOFF_BASE_MS` | `500` | Backoff base. It doubles each round. |

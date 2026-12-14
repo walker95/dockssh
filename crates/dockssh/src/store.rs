@@ -177,6 +177,7 @@ impl Store {
         let txn = self.db.begin_write()?;
         let removed = {
             let mut table = txn.open_table(TUNNELS)?;
+            // Bound first so the removed value is dropped before the table.
             let was_present = table.remove(name)?.is_some();
             was_present
         };

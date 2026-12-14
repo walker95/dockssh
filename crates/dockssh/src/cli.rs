@@ -16,9 +16,9 @@ pub enum LogLevel {
 
 pub const TOP_EXAMPLES: &str = "\
 Examples:
-  dockssh create ci --host 10.0.0.5 --key /etc/dockssh/id_ed25519 --context
+  dockssh create ci --host 10.0.0.5 --context
   dockssh list
-  DOCKER_HOST=$(dockssh create ci --host 10.0.0.5 --key /etc/dockssh/id_ed25519 --print-uri) docker ps
+  DOCKER_HOST=$(dockssh create ci --host 10.0.0.5 --print-uri) docker ps
   dockssh completions bash > /etc/bash_completion.d/dockssh
 
 Daemon (systemd runs this):
@@ -27,8 +27,8 @@ Daemon (systemd runs this):
 const CREATE_EXAMPLES: &str = "\
 Examples:
   dockssh create ci --host 10.0.0.5
-  dockssh create swarm --host 10.0.1.1 --host 10.0.1.2 --host 10.0.1.3 --key /etc/dockssh/id_ed25519 --context
-  dockssh create ci --host 10.0.0.5 --key /etc/dockssh/id_ed25519 --print-uri";
+  dockssh create swarm --host 10.0.1.1 --host 10.0.1.2 --host 10.0.1.3 --context
+  dockssh create ci --host 10.0.0.5 --key /home/ci/.ssh/deploy_key --print-uri";
 
 const DESTROY_EXAMPLES: &str = "\
 Examples:
@@ -121,7 +121,6 @@ pub struct Cli {
     )]
     pub state_dir: PathBuf,
 
-    /// Group allowed to use the control socket. Root is always allowed.
     /// Known-hosts file for SSH host key checks (server mode). Defaults to <state-dir>/known_hosts.
     #[arg(long, global = true, env = "DOCKSSH_KNOWN_HOSTS", value_name = "PATH")]
     pub known_hosts: Option<PathBuf>,
@@ -146,7 +145,7 @@ pub struct Cli {
     )]
     pub channel_timeout: u64,
 
-    /// Seconds between latency probes of every target (server mode).
+    /// Seconds between probes of the active host, over its open session (server mode).
     #[arg(
         long,
         global = true,
@@ -220,7 +219,7 @@ pub enum Command {
     #[command(after_help = DESTROY_EXAMPLES)]
     Destroy {
         name: String,
-        /// Destroy even if the tunnel is active.
+        /// Destroy even while streams are in flight.
         #[arg(long)]
         force: bool,
     },
@@ -256,7 +255,7 @@ pub enum Command {
     #[command(after_help = SLEEP_EXAMPLES)]
     Sleep { name: String },
 
-    /// Read-only access to stored tunnel records.
+    /// Read stored tunnel records, or repair the state database.
     #[command(after_help = DB_EXAMPLES)]
     Db {
         #[command(subcommand)]
@@ -346,7 +345,7 @@ pub struct CreateArgs {
     #[arg(long)]
     pub print_uri: bool,
 
-    /// Skip the reachability and Swarm checks, for offline provisioning.
+    /// Skip the reachability check at create, for offline provisioning.
     #[arg(long)]
     pub no_verify: bool,
 }

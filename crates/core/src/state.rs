@@ -65,8 +65,7 @@ pub fn transition(from: TunnelState, event: Event) -> Result<TunnelState, Transi
         (Draining, TtlExpired) => Idle,
         (Active, Disconnected) => Backoff,
         (Draining, Disconnected) => Backoff,
-        (Idle, Sleep) => Idle,
-        (Connecting | Active | Draining | Backoff | Failed, Sleep) => Idle,
+        (_, Sleep) => Idle,
         _ => return Err(TransitionError { from, event }),
     };
     Ok(to)

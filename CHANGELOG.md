@@ -3,6 +3,40 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.6] - 2026-12-14
+
+Changes since 0.1.5.
+
+### Security
+
+- The daemon no longer exits when it runs out of file descriptors on `ctl.sock`. Control
+  connections are capped at 128, and a request must arrive within 5 seconds.
+- `ctl.sock` is bound before tunnels are restored, so the daemon stays reachable after a
+  restart even if restoring fails.
+- A non-root user may own at most 256 tunnels (4096 in total).
+- Keys and the owner's `known_hosts` are opened without following symlinks and without
+  blocking, must be regular files owned by the user, and are read with a size cap. The
+  daemon reads only a private copy of the owner's `known_hosts`.
+- A key a non-root caller may not use gets one generic error, so the daemon cannot be
+  used to learn about other users' files.
+- Host keys learned under `accept-new` are kept per user (`known_hosts.d/<uid>`), so one
+  user's first-use key is never trusted for another user's tunnels.
+- Host, user, and key path are checked for control characters; host and user also for
+  spaces and a leading `-`.
+- The Docker `/info` reply is capped at 1 MiB, and a malformed chunk size can no longer
+  overflow.
+
+### Removed
+
+- The speed-based host switch, which no longer ran, and the `switches` counter and metric.
+- The `warnings` and `node_id` fields of `inspect --json`.
+- Internal roadmap and development scripts.
+
+### Fixed
+
+- `install.sh` failed on a fresh system: it still used the removed `dockssh` group.
+- `destroy` checks the tunnel name before passing it to `docker context`.
+
 ## [0.1.5] - 2026-12-11
 
 Changes since 0.1.4.

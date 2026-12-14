@@ -2,67 +2,56 @@
 
 ## Reporting a vulnerability
 
-Please do not open a public issue for security problems. Use GitHub's private vulnerability reporting (Security tab, then Report a vulnerability) on the repository. Include the version, the steps to reproduce, and the impact.
+Please do not open a public issue for security problems. Use GitHub's private
+vulnerability reporting (Security tab, then Report a vulnerability) on the repository.
+Include the version, the steps to reproduce, and the impact.
 
-## Security model (summary)
+## Security model
 
-- `ctl.sock` is open to every local user (mode `0666`). Owner checks decide what each
-  user may change. The peer credentials (`SO_PEERCRED`) identify the caller.
-- Tunnel sockets are owned by the tunnel's owner, with mode `0600`. A symlink or a foreign file at a
-  socket path is refused and never removed or followed.
-- A forwarded Docker socket is root-equivalent on the remote host. Use a
-  dedicated SSH user in the `docker` group, with `authorized_keys` options
-  `no-pty,no-agent-forwarding,no-X11-forwarding`.
-- Host keys are verified by fingerprint or `known_hosts`. There is no silent
-  trust-on-first-use.
+- The daemon runs as root under systemd and listens only on local Unix sockets. It
+  opens no network port, so remote attackers cannot reach it.
+- `ctl.sock` is open to every local user (mode `0666`). The caller is identified by its
+  peer credentials (`SO_PEERCRED`). Only a tunnel's owner or root may destroy, wake,
+  sleep, or prune it. `db repair` is root only.
+- Each tunnel socket is owned by the tunnel's owner, mode `0600`. Only the owner can
+  use the tunnel. A symlink or a foreign file at a socket path is refused, and is never
+  removed or followed.
+- A tunnel's SSH key must be owned by the uid that created the tunnel (root may use any
+  key), must be a regular file, and must not be readable by group or others. The key is
+  opened without following symlinks, and owner and mode are checked on the open file, at
+  create and at every connect. Keys are never copied or stored.
+- Host keys: a key found in the daemon's `known_hosts`, in the keys the tunnel owner's
+  tunnels have learned, or in the owner's `~/.ssh/known_hosts` is trusted. A key that
+  changed in any of them is always refused. The default policy, `accept-new`, records an
+  unknown key on first use, in a file per user (`known_hosts.d/<uid>`), so one user's
+  first-use key never applies to another user's tunnels. That first connection is not
+  verified; use `--host-key-policy strict` to refuse unknown keys.
+- Files the daemon reads for a user (the key, the owner's `known_hosts`) are opened
+  without following symlinks and without blocking, must be regular files owned by that
+  user, and are read with a size cap. A key that a non-root caller may not use gets one
+  generic error, so the daemon cannot be used to probe other users' files.
+- Limits: 128 control connections at once with a 5 second request timeout, and 256
+  tunnels per non-root user (4096 in total).
+- The systemd unit keeps only `CAP_DAC_READ_SEARCH` (to read keys owned by other users)
+  and `CAP_CHOWN` (to hand each tunnel socket to its owner), with a read-only home, a
+  private `/tmp`, and a system-call filter.
+- Logs contain fingerprints, paths, and the method and path of each request at `debug`.
+  They never contain key material, headers, or bodies.
 
-## Security review (release candidate 0.1.0)
+## Accepted risks
 
-Scope: control socket, tunnel sockets, SSH handling, state database, systemd unit,
-dependencies. Method: code review against the checks below, plus tests that try
-each attack. Findings are listed as closed, or accepted with a reason.
+- **Root-equivalent Docker access.** Anyone who can use a tunnel controls the remote
+  Docker daemon, which is root-equivalent there. Use a dedicated SSH user and restrict
+  its key with `from="<dockssh host>",no-pty,no-agent-forwarding,no-X11-forwarding`.
+- **Shared control plane.** Any local user can list and inspect all tunnels, and can
+  create a tunnel with their own key to any host the daemon can reach.
+- **First connection under `accept-new`.** A man-in-the-middle on the very first
+  connection to a new host would be recorded. Pin the key yourself or use `strict` when
+  that matters.
+- **Unencrypted state.** The database holds host names, user names, and key paths, never
+  key material. `/var/lib/dockssh` is mode `0700`, owned by root.
 
-| Area | Check | Result |
-| --- | --- | --- |
-| Control socket | Only root and the `dockssh` group may connect (`SO_PEERCRED`, not just file mode) | Closed in 0.1.0. Tested as a non-member user (exit 4 and 3). Superseded in 0.1.2: the group is removed, owner checks apply |
-| Control socket | Malformed, random and oversized input | Closed. 300 random payloads and a 256 KiB request; daemon still serves |
-| Control socket | Protocol version mismatch | Closed. Returns `unsupported_version` |
-| Tunnel sockets | Symlink, foreign file, or live socket at the path | Closed. Refused, never removed or followed |
-| Tunnel sockets | Mode and owner | Closed. `0600`, owned by the tunnel owner (0.1.0 used `0660` and the `dockssh` group) |
-| Names and paths | Name, remote path, and `..` checks | Closed. Covered by unit tests and proptest |
-| SSH keys | Symlink, group- or world-readable key | Closed. Refused before any network traffic |
-| SSH host keys | Silent trust on first use | Closed. `strict` is the default. `accept-new` must be chosen explicitly. A changed key is always refused |
-| SSH | Connect, handshake, and channel timeouts | Closed. Tested with an unroutable address |
-| Relay | Request bytes, response bytes, and half-close | Closed. Property test and end-to-end test with a 512 MiB upload |
-| Database | Unreadable rows | Closed. The daemon starts. `db repair` backs up before it deletes, and is root only |
-| Logs | Secrets in logs | Closed. Only fingerprints and paths are logged, never key material |
-| systemd unit | Exposure score | Closed. `systemd-analyze security` gives 1.5 |
-| Dependencies | Known advisories, licenses, sources | Closed. `cargo audit` clean, `cargo deny` clean, SBOM generated |
+## Releases
 
-Security model update (root daemon):
-
-- The daemon runs as root under systemd. It listens only on a local Unix socket, so
-  remote network attackers cannot reach it. Local risks are any local user who can reach
-  `ctl.sock`, and bugs in the daemon.
-- A tunnel's SSH key must be owned by the uid that created the tunnel, unless that uid
-  is root. Ownership is checked at create and at every connect. This stops another local user
-  from using root's key through the daemon.
-- Capabilities are limited to `CAP_DAC_READ_SEARCH` and `CAP_CHOWN`. The home directory
-  is read-only. The sandbox options from the unit still apply.
-
-Accepted risks:
-
-- **R7, root-equivalent Docker socket.** Anyone who can use a tunnel can control
-  the remote Docker daemon, which is root-equivalent there. The mitigation is
-  operational: use a dedicated SSH user, and restrict its key with
-  `from="<dockssh host>",no-pty,no-agent-forwarding,no-X11-forwarding`.
-  dockssh does not enforce this.
-- **Target names in refusal messages.** A 503 names the SSH target. Clients
-  allowed by the control-socket check can see this. Accepted, because they are
-  already authorized to use the tunnel.
-- **Unencrypted state database.** It holds target hostnames, user names, and key
-  paths. It never holds key material. Accepted. Protect it with file permissions
-  (`/var/lib/dockssh` is `0700`, owned by root).
-
-Not yet done: release signing. The project has no git repository or signing key
-yet, so tags are not signed.
+Release tarballs come with `SHA256SUMS` and an SSH signature `SHA256SUMS.sig`. Verify
+them with `verify-release.sh`, as described in [QUICKSTART.md](QUICKSTART.md).

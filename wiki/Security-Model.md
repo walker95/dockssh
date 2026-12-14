@@ -35,7 +35,9 @@ decide. The full review is in [SECURITY.md](https://github.com/walker95/dockssh/
 
 ## Host keys
 
-- Default policy is **accept-new**: the first key seen for a host is recorded, so no prompt is needed. The first connection is not verified, so a man-in-the-middle at that moment would be recorded. Verify the fingerprint yourself, or use `--host-key-policy strict`, when that risk matters to you.
+- Default policy is **accept-new**: the first key seen for a host is recorded, so no prompt is needed.
+  Keys a user's tunnels learn this way go to `/var/lib/dockssh/known_hosts.d/<uid>`, so one
+  user's first-use key is never trusted for another user's tunnels. Root's go to the shared file. The first connection is not verified, so a man-in-the-middle at that moment would be recorded. Verify the fingerprint yourself, or use `--host-key-policy strict`, when that risk matters to you.
 - `strict` refuses any unknown host key.
 - A key found in the **tunnel owner's `~/.ssh/known_hosts`** is trusted too. That is the same
   trust `ssh` uses for that user, so a host you can already reach with `ssh` needs no extra pinning.
